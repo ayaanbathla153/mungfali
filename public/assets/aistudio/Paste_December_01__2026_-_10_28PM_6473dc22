@@ -1,0 +1,1667 @@
+# MASTER BUILD PROMPT — MUNGFALI SUPPLY BUSINESS MANAGEMENT APP
+
+## 1. YOUR ROLE AND OBJECTIVE
+
+Act as a senior full-stack application engineer, product designer, database architect and business-accounting systems developer.
+
+Build a complete, production-oriented, mobile-first business management application for an Indian mungfali (groundnut/peanut) purchasing, packing and supply business.
+
+This is a real business application, NOT a demo, UI mockup, sample dashboard or design prototype.
+
+The business workflow is:
+
+1. We purchase mungfali from multiple suppliers/vendors.
+2. We receive and store the raw stock.
+3. We pack the mungfali ourselves into different packet/bag sizes.
+4. We sell the packed products to multiple retailers.
+5. Retailers may pay immediately, partially or after some time.
+6. Suppliers may also be paid immediately, partially or later.
+7. We need separate, accurate accounting for every supplier and retailer.
+8. At the end of the season, we need ONE comprehensive report that calculates and analyses the entire business.
+
+The application must eliminate manual calculations, repeated ledger checking, notebook accounting and the need to revisit hundreds of individual entries at season-end.
+
+**The application should be extremely simple for a non-technical business owner to operate.**
+
+The backend can be sophisticated. The interface must not be.
+
+---
+
+# 2. NON-NEGOTIABLE DESIGN PRINCIPLES
+
+These principles take priority over decorative design or unnecessary features.
+
+- Mobile-first design.
+- Very simple interface.
+- Large readable buttons and numbers.
+- Minimal typing.
+- Minimal number of taps.
+- Short labels.
+- No long explanatory paragraphs.
+- No unnecessary instructions or onboarding text.
+- No crowded dashboards.
+- No complex accounting terminology on the main screens.
+- No complicated navigation.
+- No mandatory manual calculations.
+- No duplicate entry of information.
+- No need to open Google Sheets for normal operations.
+- Every important action should be immediately accessible.
+- The application must work comfortably on an ordinary Android phone.
+- It must also work on desktop and tablets.
+- All important information should be visible without excessive scrolling.
+
+Think of the simplicity of WhatsApp: someone unfamiliar with complicated technology should understand the interface almost immediately.
+
+Use a clean, professional appearance with a light background, dark readable text, restrained colours, clear icons and consistent spacing.
+
+Do not create an overly decorative financial dashboard.
+
+### Language
+
+Provide English and Hindi interface options.
+
+Use simple words, for example:
+
+- Purchase
+- Sale
+- Packing
+- Payment
+- Expense
+- Stock
+- Suppliers
+- Retailers
+- Reports
+- Pending Amount
+
+Hindi equivalents should also be available.
+
+Make the language switch accessible from Settings.
+
+---
+
+# 3. PLATFORM AND TECHNOLOGY
+
+Build the application with the following architecture.
+
+### Frontend
+
+Primary deliverable:
+- Responsive web application.
+- Installable Progressive Web App (PWA).
+- Optimised for Android mobile browsers.
+- Add-to-home-screen support.
+- App-like full-screen experience on mobile.
+
+Also support a native Android application where the Google AI Studio platform allows it.
+
+If a separate Android build is required, create it as a second client using the SAME Firebase project, database structure, authentication system and accounting logic.
+
+Do not create two separate databases.
+
+### Backend
+
+Use:
+
+- Firebase Authentication.
+- Firebase Cloud Firestore.
+- Firebase Security Rules.
+- Firebase Cloud Functions or a secure equivalent backend.
+- Google Sheets API for automatic spreadsheet synchronization.
+- Cloud/server-side processing for sensitive integrations.
+- Firebase App Check where supported and appropriate.
+
+Use the same Firebase project configuration across all authorised devices.
+
+Do NOT place Firebase Admin SDK credentials, Google service-account private keys, OAuth refresh tokens or other server secrets inside frontend code or Android application code.
+
+Firebase client configuration is not a replacement for properly secured database rules.
+
+### Architecture priority
+
+Firestore = PRIMARY SOURCE OF TRUTH.
+
+Google Sheets = AUTOMATICALLY UPDATED REPORTING AND BACKUP MIRROR.
+
+The application must continue functioning even if Google Sheets synchronization temporarily fails.
+
+---
+
+# 4. BUSINESS SETUP AND MULTIPLE USERS
+
+The business will have approximately 25–30 or more suppliers and retailers combined, potentially 25–30 in each category.
+
+Do not hardcode a limit. Support hundreds of parties.
+
+### No complicated daily login
+
+Do not create a conventional email/password login experience for everyday use.
+
+Instead:
+
+1. Use Firebase Anonymous Authentication or another suitable secure, invisible authentication mechanism.
+2. On the first installation, ask the owner to set up the business.
+3. Create member/operator profiles.
+4. Give every authorised device a unique Firebase identity.
+5. Let an authorised person select their operator profile during initial device setup.
+6. Optionally use a short PIN to confirm the selected operator.
+7. Remember the device's operator selection.
+8. Provide a visible, simple Switch User option.
+
+When another phone is added, allow the owner to generate a one-time device-pairing code.
+
+The additional phone should be approved before it can access business records.
+
+### Members
+
+Create a Members section with:
+
+- Member name.
+- Member ID.
+- Role.
+- PIN or verification method.
+- Active/inactive status.
+- Registered devices.
+- Date added.
+
+### Roles
+
+Owner/Admin:
+- Full access.
+- Manage members.
+- Add/edit parties.
+- Correct entries.
+- View all financial information.
+- Close a season.
+- Manage integrations and backups.
+
+Operator:
+- Add purchases, sales, packing entries, payments and expenses.
+- View permitted business information.
+- Cannot permanently delete or alter closed accounting records.
+
+Viewer:
+- Read-only access to permitted reports.
+
+Every transaction must automatically record:
+
+- Created by member ID.
+- Created by member name.
+- Device ID.
+- Created timestamp.
+- Last modified timestamp.
+- Last modified by.
+- Record ID.
+
+Do not depend on manually typing the operator's name.
+
+If a device is shared, the current operator must be visible at all times and switching operators must be easy.
+
+Security Rules must verify authenticated and approved users and enforce appropriate role permissions. Do not use publicly writable Firestore rules.
+
+---
+
+# 5. MAIN APPLICATION NAVIGATION
+
+Keep the main navigation extremely simple.
+
+Use five primary sections:
+
+1. HOME
+2. ENTRIES
+3. PARTIES
+4. STOCK
+5. REPORTS
+
+Settings should be accessible through a small icon.
+
+### HOME SCREEN
+
+The home screen should contain large, obvious action buttons:
+
+- + PURCHASE
+- + SALE
+- + PACKING
+- + PAYMENT
+- + EXPENSE
+
+Below the buttons, display compact business indicators:
+
+- Today's Sales
+- Today's Purchases
+- Total Pending from Retailers
+- Total Payable to Suppliers
+- Available Stock
+- Today's Profit Estimate, clearly labelled as an estimate if not all costs are finalised.
+
+Below these indicators, show a simple recent-activity list.
+
+Example:
+
+PURCHASE — Vendor A — ₹45,000  
+SALE — Retailer B — ₹12,500  
+PAYMENT RECEIVED — Retailer C — ₹8,000  
+PACKING — 50 kg — 100 packets
+
+Each item should open its transaction details.
+
+Provide a search icon and a clear sync-status indicator.
+
+Do not overload the home screen with charts.
+
+---
+
+# 6. PARTY MANAGEMENT — EXTREMELY IMPORTANT
+
+There are two independent categories of parties.
+
+A. SUPPLIERS / VENDORS  
+B. RETAILERS / CUSTOMERS
+
+They must have separate ledgers and separate balances.
+
+Do not combine their accounting.
+
+### A. SUPPLIERS
+
+Create a dedicated Suppliers section.
+
+Allow adding, editing, searching and deactivating suppliers.
+
+Supplier information:
+
+- Supplier name.
+- Phone number.
+- Address.
+- Optional location.
+- Optional GSTIN.
+- Opening balance.
+- Notes.
+- Active/inactive status.
+
+Every supplier must have an automatically maintained independent ledger.
+
+Supplier ledger example:
+
+| Date | Particulars | Purchase | Payment | Balance |
+|---|---|---:|---:|---:|
+| 01 Dec | Opening balance | — | — | ₹0 |
+| 02 Dec | Mungfali purchase | ₹40,000 | — | ₹40,000 |
+| 03 Dec | Payment | — | ₹20,000 | ₹20,000 |
+| 05 Dec | Additional purchase | ₹30,000 | — | ₹50,000 |
+
+The example is illustrative. Calculate actual balances from real transactions.
+
+For every supplier, show:
+
+- Total quantity purchased.
+- Total purchase value.
+- Average purchase rate.
+- Additional purchase expenses.
+- Total payments made.
+- Current outstanding payable.
+- Purchase history.
+- Payment history.
+- Returns or adjustments.
+- Season-wise summary.
+
+One tap should show the complete account of that supplier.
+
+### B. RETAILERS
+
+Create an independent Retailers section.
+
+Retailer information:
+
+- Retailer name.
+- Phone number.
+- Address.
+- Optional GSTIN.
+- Opening balance.
+- Notes.
+- Active/inactive status.
+
+Each retailer must have an independent ledger.
+
+Retailer ledger example:
+
+| Date | Particulars | Sale | Payment Received | Balance |
+|---|---|---:|---:|---:|
+| 01 Dec | Opening balance | — | — | ₹0 |
+| 02 Dec | Sale | ₹15,000 | — | ₹15,000 |
+| 04 Dec | Payment | — | ₹10,000 | ₹5,000 |
+| 06 Dec | Sale | ₹8,000 | — | ₹13,000 |
+
+For every retailer show:
+
+- Total sales.
+- Total quantity sold.
+- Total payments received.
+- Current outstanding receivable.
+- Sales history.
+- Payment history.
+- Returns.
+- Discounts.
+- Average selling rate.
+- Profit contribution, where cost data is available.
+- Season-wise summary.
+
+Provide search by retailer name and phone number.
+
+### Both party lists must support:
+
+- Fast search.
+- Sort by name.
+- Sort by outstanding amount.
+- Sort by transaction value.
+- View only parties with pending balances.
+- View fully settled accounts.
+- Add a new party directly from a Purchase or Sale form.
+- WhatsApp contact shortcut where a phone number is available.
+
+---
+
+# 7. PURCHASE ENTRY SYSTEM
+
+This is one of the most important workflows.
+
+When the user taps + PURCHASE, open a simple form.
+
+Fields:
+
+1. Supplier — searchable dropdown.
+2. Date — default today.
+3. Quantity.
+4. Unit — kg or quintal.
+5. Rate.
+6. Rate basis — per kg or per quintal.
+7. Optional bag count.
+8. Optional weight/deduction information.
+9. Additional costs.
+10. Discount or adjustment, if applicable.
+11. Payment made now.
+12. Payment mode.
+13. Notes.
+14. Optional bill/photo attachment.
+
+Automatically calculate:
+
+- Quantity in kg.
+- Quantity in quintals.
+- Basic purchase amount.
+- Additional costs.
+- Discounts or deductions.
+- Final purchase amount.
+- Amount paid.
+- Amount outstanding.
+
+Formula:
+
+Purchase value = actual accepted quantity × purchase rate.
+
+Additional purchase costs must be added separately.
+
+Calculate landed cost using relevant additional purchase costs.
+
+Support:
+
+- Cash purchases.
+- Credit purchases.
+- Partial payments.
+- Advance payments.
+- Multiple payments.
+- Purchase returns.
+- Shortage/weight adjustments.
+- Supplier bill references.
+
+Allow different units and rate bases without confusing the operator.
+
+For example, entering 5 quintals must be correctly converted to 500 kg.
+
+Never silently assume that a bag has a standard weight. Store actual weights or user-configured bag weights.
+
+After saving:
+
+- Update the supplier ledger.
+- Update raw stock.
+- Update purchase totals.
+- Update inventory cost layers.
+- Update the Google Sheets synchronization queue.
+- Record the operator.
+- Show a compact success confirmation.
+
+The user must never have to calculate the final amount manually.
+
+---
+
+# 8. PACKING AND PRODUCT MANAGEMENT
+
+The business purchases raw mungfali and packs it independently.
+
+Therefore, maintain two separate inventory categories:
+
+A. RAW STOCK  
+B. FINISHED / PACKED STOCK
+
+### Product setup
+
+Provide a Products section to configure the available selling products.
+
+Each product should have:
+
+- Product name.
+- Product category.
+- Net packet weight.
+- Packaging type.
+- Packaging material cost.
+- Default selling rate.
+- Active/inactive status.
+
+Do not assume fixed packet sizes.
+
+Allow the owner to configure any packet size, for example:
+
+- 250 g.
+- 500 g.
+- 1 kg.
+- 2 kg.
+- 5 kg.
+- Custom weight.
+
+These are examples only. The business must be able to add any size.
+
+### PACKING ENTRY
+
+When the user taps + PACKING:
+
+Show:
+
+1. Date.
+2. Raw stock/lot selected.
+3. Quantity of raw mungfali consumed.
+4. Product/packet size.
+5. Number of packets produced.
+6. Packaging material used.
+7. Optional labour cost.
+8. Optional additional packing cost.
+9. Actual finished quantity.
+10. Wastage or process loss.
+11. Notes.
+
+Automatically calculate:
+
+- Total raw material consumed.
+- Total finished product weight.
+- Expected packet weight.
+- Quantity of packets produced.
+- Weight difference.
+- Wastage.
+- Packaging cost.
+- Packing cost per packet.
+- Total batch cost.
+- Finished stock added.
+
+Do not silently discard differences between input and output weight.
+
+Flag unusually high or negative wastage and request confirmation.
+
+A packing operation must:
+
+- Reduce raw inventory.
+- Increase finished inventory.
+- Record packaging-material consumption.
+- Record packing costs.
+- Preserve batch/lot traceability.
+- Maintain inventory valuation correctly.
+
+### Stock traceability
+
+Where possible, link finished batches to the raw purchase lots used to produce them.
+
+Use a configurable FIFO costing approach for inventory unless the owner selects a different costing method.
+
+Do not count the cost of the same raw material twice.
+
+---
+
+# 9. SALES ENTRY SYSTEM
+
+When the operator taps + SALE, show a straightforward form.
+
+Fields:
+
+1. Retailer — searchable dropdown.
+2. Date.
+3. Product.
+4. Packet size.
+5. Quantity of packets.
+6. Rate per packet.
+7. Optional discount.
+8. Optional tax information.
+9. Payment received now.
+10. Payment mode.
+11. Delivery/transport charge, if applicable.
+12. Notes.
+13. Optional bill attachment.
+
+Automatically calculate:
+
+- Total units.
+- Total weight sold.
+- Gross sale value.
+- Discount.
+- Tax, if configured.
+- Net sale value.
+- Amount received.
+- Outstanding balance.
+
+Support multiple products in one sale/invoice.
+
+For example:
+
+| Product | Pack size | Packets | Rate | Total |
+|---|---:|---:|---:|---:|
+| Mungfali | 500 g | 100 | ₹X | Auto |
+| Mungfali | 1 kg | 50 | ₹Y | Auto |
+
+Do not hardcode these prices.
+
+### After saving a sale
+
+Automatically:
+
+- Reduce finished stock.
+- Update retailer ledger.
+- Update sales records.
+- Calculate the applicable cost of goods sold.
+- Calculate gross margin.
+- Update receivables.
+- Record the operator.
+- Synchronize with Google Sheets.
+
+Prevent stock from becoming negative unless the owner has explicitly enabled and confirmed an exceptional override.
+
+### Invoice
+
+Generate a simple printable/shareable sale invoice.
+
+Include:
+
+- Business name.
+- Business contact information.
+- Invoice number.
+- Date.
+- Retailer.
+- Product details.
+- Quantities.
+- Rates.
+- Discounts.
+- Tax, if configured.
+- Total.
+- Amount paid.
+- Amount due.
+
+Allow PDF export and WhatsApp sharing through the device's normal share mechanism.
+
+Do not automatically send messages or invoices without the operator confirming the action.
+
+---
+
+# 10. PAYMENT MANAGEMENT
+
+Payments should have their own easy-to-access entry screen.
+
+Support two payment categories:
+
+A. PAYMENT TO SUPPLIER  
+B. PAYMENT RECEIVED FROM RETAILER
+
+Fields:
+
+- Party.
+- Date.
+- Amount.
+- Mode.
+- Reference number, optional.
+- Related invoice, optional.
+- Notes.
+
+Payment modes:
+
+- Cash.
+- UPI.
+- Bank transfer.
+- Cheque.
+- Other.
+
+Allow:
+
+- Full payments.
+- Partial payments.
+- Multiple payments against one bill.
+- Advance receipts/payments.
+- Unallocated payments.
+- Payment allocation to one or more outstanding invoices.
+- Corrections/reversals with a reason.
+
+Never assume that a payment equals a particular bill unless the operator confirms the allocation.
+
+Update the relevant ledger immediately.
+
+Show payment history under each party.
+
+---
+
+# 11. EXPENSE MANAGEMENT
+
+Create a separate Expense screen.
+
+Categories should be configurable, with some initial examples:
+
+- Transportation.
+- Loading/unloading.
+- Labour.
+- Packaging material.
+- Electricity.
+- Rent.
+- Commission.
+- Repairs.
+- Miscellaneous.
+
+Fields:
+
+- Date.
+- Category.
+- Amount.
+- Payment mode.
+- Description.
+- Supplier/party, optional.
+- Related purchase or packing batch, optional.
+- Receipt attachment, optional.
+
+Allow the owner to add custom categories.
+
+Distinguish direct purchase/packing costs from general operating expenses.
+
+Do not double-count expenses that have already been included in a purchase's landed cost or packing batch cost.
+
+---
+
+# 12. INVENTORY MANAGEMENT
+
+Create a simple STOCK screen.
+
+Display:
+
+### Raw Stock
+
+- Total purchased.
+- Total consumed in packing.
+- Purchase returns.
+- Adjustments.
+- Current available raw stock.
+
+### Finished Stock
+
+For every product and size:
+
+- Number of packets available.
+- Total weight available.
+- Total quantity sold.
+- Total quantity produced.
+- Returns.
+- Adjustments.
+
+### Packaging Material
+
+Where tracked:
+
+- Opening quantity.
+- Purchased quantity.
+- Used quantity.
+- Current balance.
+
+Maintain stock through an inventory movement ledger rather than allowing arbitrary edits to the calculated stock balance.
+
+Movement categories:
+
+- Purchase received.
+- Packing consumption.
+- Finished goods produced.
+- Sale dispatched.
+- Sales return.
+- Purchase return.
+- Wastage.
+- Stock adjustment.
+- Opening stock.
+
+The system must not lose inventory history when an operator makes a correction.
+
+Provide a stock adjustment option with a mandatory reason and audit record.
+
+---
+
+# 13. FINANCIAL ACCOUNTING ENGINE
+
+This is the most important backend requirement.
+
+The application must maintain accurate financial records automatically.
+
+### Supplier balance
+
+Amount payable = opening payable + purchases + relevant debit adjustments - payments - purchase returns/credits.
+
+### Retailer balance
+
+Amount receivable = opening receivable + sales + relevant debit adjustments - payments received - sales returns/credits.
+
+Ensure that the sign and display convention are consistent.
+
+### Important distinction
+
+A purchase is not automatically the same as an expense in the profit calculation.
+
+Unsold raw material and unsold finished products remain inventory assets.
+
+Only the cost applicable to goods actually sold, together with the appropriate business expenses and losses, should affect the relevant profit calculation.
+
+### Inventory valuation
+
+Use a consistent, transparent inventory costing method.
+
+Prefer FIFO with purchase-lot traceability.
+
+For packed goods, transfer the relevant raw-stock cost into the finished batch and add applicable packaging and packing costs.
+
+When finished goods are sold, remove their corresponding cost from inventory and record the cost of goods sold.
+
+Record process loss and stock write-offs separately.
+
+### Profit calculations
+
+Calculate:
+
+1. Gross sales.
+2. Sales returns.
+3. Discounts.
+4. Net sales, excluding separately accounted taxes where applicable.
+5. Cost of goods sold.
+6. Gross profit.
+7. Direct selling costs.
+8. Operating expenses.
+9. Other income/expenses.
+10. Net business profit before income tax.
+
+Formula:
+
+Gross Profit = Net Sales - Cost of Goods Sold.
+
+Net Profit = Gross Profit - Relevant Business Expenses + Other Income - Other Expenses.
+
+Do not calculate net profit simply by subtracting every purchase from every sale.
+
+### Cash flow
+
+Maintain separate records for:
+
+- Cash received.
+- Cash paid.
+- Bank receipts.
+- Bank payments.
+- Owner capital introduced.
+- Owner withdrawals.
+- Bank/cash transfers.
+
+Owner capital and withdrawals must not be incorrectly classified as operating profit or expense.
+
+Display estimated cash and bank balances only where opening balances and transactions have been entered and reconciled.
+
+### Tax configuration
+
+Do not assume that every transaction is taxable at the same rate.
+
+Make GST configuration optional and controlled by the owner.
+
+Allow configurable tax registration details, rates, tax treatment and invoice fields.
+
+Keep tax amounts separately identifiable from business revenue and profit.
+
+Do not advertise the output as a GST filing or statutory tax return.
+
+---
+
+# 14. THE MOST IMPORTANT FEATURE: SEASON-END FINAL REPORT
+
+The application must have a dedicated **SEASON-END REPORT** function.
+
+This is the main reason the entire application is being built.
+
+The owner should not need to revisit individual entries or manually calculate anything.
+
+At season-end:
+
+1. Select the season start date.
+2. Select the season end date.
+3. Press GENERATE FINAL REPORT.
+4. The system calculates everything from the saved transactions.
+
+Allow the report to be generated for any date range, not just one predefined season.
+
+### SECTION A — BUSINESS SUMMARY
+
+Show:
+
+- Season period.
+- Total suppliers.
+- Total retailers.
+- Total raw quantity purchased.
+- Total quantity packed.
+- Total weight sold.
+- Total sales value.
+- Total purchase value.
+- Total payments received.
+- Total supplier payments.
+- Total outstanding receivables.
+- Total outstanding payables.
+- Closing raw stock.
+- Closing finished stock.
+- Total expenses.
+- Gross profit.
+- Net profit before income tax.
+
+Display the most important values prominently.
+
+### SECTION B — SUPPLIER ANALYSIS
+
+For every supplier show:
+
+- Supplier name.
+- Number of purchases.
+- Total quantity purchased.
+- Total purchase value.
+- Average purchase rate per kg.
+- Additional purchase expenses.
+- Total amount paid.
+- Outstanding payable.
+- Purchase returns.
+- Payment history summary.
+
+Also generate a ranked supplier comparison based on:
+
+- Quantity supplied.
+- Total supply value.
+- Average purchase price.
+- Outstanding balance.
+
+Do not label a supplier as objectively better or worse based only on the lowest price. Make the underlying metrics clear.
+
+### SECTION C — RETAILER ANALYSIS
+
+For every retailer show:
+
+- Retailer name.
+- Number of purchases/orders from us.
+- Total quantity purchased from us.
+- Total sales value.
+- Average selling rate.
+- Total payment received.
+- Outstanding amount.
+- Returns and discounts.
+- Gross profit contribution, where properly traceable.
+
+Rank retailers by:
+
+- Total sales.
+- Quantity purchased.
+- Outstanding amount.
+- Profit contribution.
+
+Make it easy to identify the biggest customers and the accounts that still need collection.
+
+### SECTION D — PURCHASE ANALYSIS
+
+Show:
+
+- Total raw quantity purchased.
+- Total purchase amount.
+- Average purchase rate.
+- Highest and lowest recorded rates.
+- Additional purchase expenses.
+- Landed purchase cost.
+- Quantity and value by month.
+- Quantity and value by supplier.
+- Purchase returns and adjustments.
+
+### SECTION E — PACKING ANALYSIS
+
+Show:
+
+- Total raw material consumed.
+- Total finished packets produced.
+- Total finished weight.
+- Number of packets produced by size.
+- Packaging material cost.
+- Labour/packing cost.
+- Average packing cost per unit.
+- Recorded process loss.
+- Packing yield percentage.
+
+Packing yield formula:
+
+Yield % = Finished net output weight / Raw material consumed × 100.
+
+Show abnormal differences and missing data separately.
+
+### SECTION F — SALES ANALYSIS
+
+Show:
+
+- Total packets sold.
+- Total weight sold.
+- Total sales.
+- Average selling rate.
+- Sales by product size.
+- Sales by retailer.
+- Monthly sales.
+- Returns.
+- Discounts.
+- Sales tax separately, if applicable.
+
+### SECTION G — STOCK ANALYSIS
+
+Show closing:
+
+- Raw stock quantity and value.
+- Finished stock by product and size.
+- Packaging material stock, if tracked.
+- Stock adjustments.
+- Wastage/write-offs.
+- Inventory valuation method.
+
+Every closing balance should be calculated from opening balances and documented stock movements.
+
+### SECTION H — EXPENSE ANALYSIS
+
+Provide category-wise expense totals.
+
+Separate:
+
+- Direct purchase costs.
+- Packing costs.
+- Selling/distribution costs.
+- General operating expenses.
+- Other expenses.
+
+Show each category's percentage of total relevant expenses.
+
+### SECTION I — PROFITABILITY
+
+Show:
+
+- Net sales.
+- Cost of goods sold.
+- Gross profit.
+- Gross margin percentage.
+- Operating expenses.
+- Other expenses/income.
+- Net profit before income tax.
+- Net margin percentage.
+
+Use clearly disclosed formulas.
+
+Do not double-count the cost of stock, packing costs or freight.
+
+Clearly distinguish accounting profit from cash collected or cash available.
+
+### SECTION J — PENDING AMOUNTS
+
+This must be highly visible.
+
+Provide two independent lists:
+
+SUPPLIER PAYMENTS PENDING:
+- Supplier.
+- Total due.
+- Oldest pending bill.
+- Last payment date.
+
+RETAILER COLLECTIONS PENDING:
+- Retailer.
+- Total due.
+- Oldest outstanding invoice.
+- Last receipt date.
+
+Also show overdue categories based on configurable due dates.
+
+### SECTION K — WARNINGS AND BUSINESS INSIGHTS
+
+Automatically identify:
+
+- Large outstanding retailer balances.
+- Unusually high supplier balances.
+- Missing purchase rates.
+- Missing weights.
+- Unusual packing losses.
+- Negative stock attempts.
+- Unallocated payments.
+- Transactions with incomplete information.
+- Products with low or negative margins.
+- Unusually high expenses.
+- Significant changes in average purchase or selling prices.
+- Unreconciled opening or closing balances.
+
+Show factual observations, not invented recommendations.
+
+### FINAL REPORT OUTPUT
+
+Generate:
+
+1. One-page business summary.
+2. Comprehensive detailed PDF report.
+3. Excel-compatible downloadable report.
+4. Supplier-wise ledger summary.
+5. Retailer-wise ledger summary.
+6. Stock closing statement.
+7. Profit and loss statement.
+
+Allow the owner to save a season-end closing snapshot.
+
+Once closed, the season should be protected against casual editing.
+
+If an adjustment is necessary after closing, require owner permission, a reason and a new report version. Never silently overwrite an earlier final report.
+
+---
+
+# 15. GOOGLE SHEETS AUTOMATIC SYNCHRONIZATION
+
+The application must be connected to one master Google Spreadsheet.
+
+Create the spreadsheet automatically where authorised, or provide a one-time setup flow to connect an existing spreadsheet.
+
+Suggested tabs:
+
+1. Dashboard
+2. Suppliers
+3. Retailers
+4. Purchases
+5. Purchase Payments
+6. Packing Batches
+7. Products
+8. Sales
+9. Sale Items
+10. Retailer Payments
+11. Expenses
+12. Inventory Movements
+13. Purchase Returns
+14. Sales Returns
+15. Season Summary
+16. Supplier Ledgers
+17. Retailer Ledgers
+18. Activity Log
+
+Every transaction must have a stable unique ID.
+
+### Synchronization logic
+
+When an entry is successfully saved to Firestore:
+
+- Create its synchronization event.
+- Send the data to the backend.
+- Insert or update the corresponding spreadsheet row.
+- Mark the event as synchronized.
+
+Do not create duplicate spreadsheet rows when an event is retried.
+
+Use the Firestore document ID as the unique row identifier.
+
+If a record is corrected, update the corresponding row rather than inserting an unrelated duplicate.
+
+Use a server-side sync worker, Cloud Function or secure equivalent.
+
+Never expose Google service-account credentials or private keys in frontend code.
+
+If a service account is used, document the one-time process for granting it appropriate spreadsheet access.
+
+### Sync reliability
+
+Build:
+
+- Automatic retry.
+- Failed-sync tracking.
+- Duplicate prevention.
+- Sync timestamps.
+- Last successful sync indicator.
+- Pending sync counter.
+- Manual Retry Sync button.
+- Admin-only full reconciliation.
+
+Firestore remains the source of truth if Sheets is unavailable.
+
+Provide a visible status:
+
+- Synced.
+- Syncing.
+- Pending.
+- Failed.
+
+The user should not need to understand any technical detail.
+
+### Important
+
+Normal business entry must happen only in the app.
+
+Treat Google Sheets as a readable mirror and reporting destination, not as a second independent database.
+
+If spreadsheet imports are supported, make them a separate controlled admin operation with validation, duplicate detection and confirmation.
+
+---
+
+# 16. MULTI-DEVICE SYNCHRONIZATION
+
+The business will use approximately 2–3 devices.
+
+All authorised devices must use the same Firebase project and business database.
+
+When one device adds a purchase, the others should receive the updated records automatically.
+
+Support:
+
+- Real-time Firestore listeners.
+- Automatic cloud synchronization.
+- Offline entry queue.
+- Synchronization when connectivity returns.
+- Clear online/offline indicator.
+- Pending-upload count.
+- Device-specific activity logs.
+
+Enable appropriate offline persistence for supported platforms.
+
+Design the system so that normal accounting transactions are append-only.
+
+Do not depend on multiple operators simultaneously editing the same transaction document.
+
+For corrections, create auditable adjustment/reversal records instead of silently overwriting financial history.
+
+Use transactions or server-side validation when multiple records must be updated together, particularly for financial balances, payments and inventory movements.
+
+Prevent duplicate writes caused by repeated taps, network retries or reopening the application.
+
+---
+
+# 17. OFFLINE FUNCTIONALITY
+
+The mobile application must remain usable during temporary internet disconnections.
+
+Allow permitted users to:
+
+- View previously loaded parties.
+- View cached records.
+- Add permitted transactions.
+- Save pending transactions locally.
+- See which transactions are awaiting synchronization.
+
+When connectivity returns:
+
+- Automatically upload pending entries.
+- Reconcile server responses.
+- Refresh the data on all devices.
+- Synchronize spreadsheet records.
+
+Never display a transaction as fully synchronized before the backend confirms the save.
+
+Avoid silent data loss.
+
+If a transaction cannot be saved or synchronized, clearly show the problem and preserve the pending entry.
+
+Where two devices edit the same data offline, do not silently overwrite financial records. Use unique transaction IDs, audit history and explicit correction handling.
+
+---
+
+# 18. SEARCH AND HISTORY
+
+Provide a universal search function.
+
+Search across:
+
+- Supplier names.
+- Retailer names.
+- Invoice numbers.
+- Purchase records.
+- Sale records.
+- Payments.
+- Dates.
+- Transaction amounts.
+
+Allow date filters:
+
+- Today.
+- Yesterday.
+- This week.
+- This month.
+- Custom range.
+
+Allow party filters and transaction-type filters.
+
+Every entry should have a clean detail view showing:
+
+- Complete transaction.
+- Amount calculation.
+- Related party.
+- Payment status.
+- Operator.
+- Date and time.
+- Sync status.
+- Edit/correction history.
+
+---
+
+# 19. AUDIT, CORRECTION AND DATA SAFETY
+
+This is a financial application. Preserve an auditable history.
+
+Do not provide permanent delete buttons for posted transactions to ordinary operators.
+
+Instead:
+
+- Allow correction with a reason.
+- Allow owner-authorised reversal.
+- Maintain original transaction details.
+- Keep modified values in an audit trail.
+- Record who made each change.
+- Record when the change occurred.
+
+Use soft deletion for master records where practical.
+
+A supplier or retailer with historical transactions must never be permanently removed in a way that destroys the ledger.
+
+Protect closed-season records.
+
+Add automatic backups and a clear owner-controlled data export process.
+
+The application should allow exporting business records even if the application is discontinued.
+
+---
+
+# 20. WHATSAPP-LIKE CONVENIENCE FEATURES
+
+The interface should feel familiar and quick.
+
+Include:
+
+- Recent activity feed.
+- One-tap repeat entry.
+- Recent suppliers and retailers.
+- Quick-add party.
+- Search.
+- Large action buttons.
+- Simple confirmation messages.
+- Contact shortcuts.
+- PDF invoice sharing.
+- Optional voice-assisted number entry, with all recognised details shown for confirmation before saving.
+
+The user should be able to add a routine purchase or sale without navigating through multiple complicated pages.
+
+Do not introduce a chatbot as the main interface.
+
+Do not make Gemini or AI necessary for ordinary calculations.
+
+All accounting must use deterministic formulas.
+
+AI can optionally provide a short business-summary explanation after the numerical report is generated, but AI must never decide or alter actual financial balances.
+
+---
+
+# 21. SETTINGS
+
+Keep settings restricted and understandable.
+
+Include:
+
+- Business name.
+- Address.
+- Contact number.
+- Currency: INR.
+- Default weight unit.
+- Product/packet sizes.
+- Opening raw stock.
+- Opening finished stock.
+- Opening supplier balances.
+- Opening retailer balances.
+- Opening cash and bank balances.
+- GST configuration, optional.
+- Expense categories.
+- Member management.
+- Device management.
+- Language.
+- Google Sheets integration.
+- Backup/export.
+- Season setup.
+- Inventory costing method.
+
+Do not hardcode the season dates.
+
+Allow multiple seasons to be maintained independently while preserving historical records.
+
+---
+
+# 22. DATABASE STRUCTURE
+
+Design a clean, scalable Firestore schema.
+
+Use business-level isolation, for example:
+
+businesses/{businessId}/members/{memberId}
+
+businesses/{businessId}/devices/{deviceId}
+
+businesses/{businessId}/suppliers/{supplierId}
+
+businesses/{businessId}/retailers/{retailerId}
+
+businesses/{businessId}/products/{productId}
+
+businesses/{businessId}/purchases/{purchaseId}
+
+businesses/{businessId}/purchasePayments/{paymentId}
+
+businesses/{businessId}/packingBatches/{batchId}
+
+businesses/{businessId}/sales/{saleId}
+
+businesses/{businessId}/salePayments/{paymentId}
+
+businesses/{businessId}/expenses/{expenseId}
+
+businesses/{businessId}/inventoryMovements/{movementId}
+
+businesses/{businessId}/returns/{returnId}
+
+businesses/{businessId}/seasons/{seasonId}
+
+businesses/{businessId}/seasonReports/{reportId}
+
+businesses/{businessId}/auditLogs/{logId}
+
+businesses/{businessId}/syncQueue/{eventId}
+
+This is a suggested starting structure, not a requirement to use exactly these collections.
+
+Optimise queries, security, indexing and scalability.
+
+Store monetary values with precision. Prefer integer paise for money and integer grams for weight wherever practical. Use a decimal arithmetic library for calculations where necessary.
+
+Never rely on ordinary JavaScript floating-point arithmetic for financial totals without appropriate precision handling.
+
+Every record should have:
+
+- Unique ID.
+- Business ID.
+- Created timestamp.
+- Updated timestamp.
+- Created by member ID.
+- Updated by member ID.
+- Device ID.
+- Status.
+- Optional linked record IDs.
+
+Use server timestamps wherever appropriate.
+
+Design proper Firestore Security Rules and test them.
+
+---
+
+# 23. BUSINESS VALIDATION RULES
+
+Implement the following checks:
+
+1. No purchase without a supplier.
+2. No sale without a retailer.
+3. No negative or zero transaction quantities.
+4. No negative rates or invalid amounts.
+5. Weight-unit conversions must be accurate.
+6. Payment cannot silently exceed the intended allocation.
+7. Unallocated extra payment must remain identifiable.
+8. No duplicate invoice or transaction IDs.
+9. No accidental repeated submission.
+10. Inventory cannot silently become negative.
+11. Financial entries cannot be permanently deleted by normal operators.
+12. Return entries must link to the relevant original transaction where possible.
+13. Stock adjustment must require a reason.
+14. Empty optional fields should remain optional.
+15. Missing information must be clearly flagged rather than replaced with invented defaults.
+16. Opening balances must be distinguishable from new transactions.
+17. All season-end calculations must respect the selected reporting date range.
+18. Transactions entered after a season closes must not silently change its saved closing report.
+
+---
+
+# 24. PERFORMANCE AND UI DETAILS
+
+Make the application fast on ordinary Android devices and average internet connections.
+
+Use:
+
+- Large touch targets.
+- Readable font sizes.
+- Clear numeric keyboards for amounts and weights.
+- Dropdowns with search.
+- Automatic date defaults.
+- Remembered product selections where appropriate.
+- Save-state feedback.
+- Confirmation for important financial actions.
+- Compact tables with mobile-friendly layouts.
+- Pagination for large histories.
+- Efficient Firestore listeners.
+
+Do not display huge lists of raw transactions on the home screen.
+
+Do not display unnecessary charts.
+
+Show charts only when they genuinely help in the Reports section.
+
+Do not fill blank screen space with descriptions, promotional content or decorative cards.
+
+Keep the layout practical.
+
+---
+
+# 25. TESTING — DO NOT SKIP
+
+Do not consider the application complete merely because the UI renders.
+
+Implement and test the complete workflows.
+
+### Test 1: Supplier
+
+Create Supplier A.
+
+Purchase 100 kg at ₹100/kg.
+
+Record a payment of ₹5,000.
+
+Verify:
+
+- Purchase value = ₹10,000.
+- Outstanding supplier balance = ₹5,000.
+- Raw stock increases by 100 kg.
+
+### Test 2: Packing
+
+Consume 50 kg from raw stock.
+
+Produce 100 packets of 500 g each.
+
+Verify:
+
+- Raw stock reduces by 50 kg.
+- Finished inventory increases by 100 packets.
+- Finished net weight = 50 kg.
+- Packing costs are recorded once.
+- No duplicate inventory movement is created.
+
+### Test 3: Retailer
+
+Create Retailer A.
+
+Sell 20 packets at ₹80 per packet.
+
+Record ₹1,000 as payment received.
+
+Verify:
+
+- Sales value = ₹1,600.
+- Payment received = ₹1,000.
+- Outstanding retailer balance = ₹600.
+- Finished stock reduces by 20 packets.
+
+### Test 4: Multiple payments
+
+Make a second payment of ₹300.
+
+Verify that the remaining balance is ₹300.
+
+### Test 5: Multiple devices
+
+Add a record on Device A.
+
+Verify that Device B and Device C receive the update.
+
+Add records from another device.
+
+Verify that entries are correctly attributed to the actual operator.
+
+### Test 6: Offline
+
+Disconnect a device.
+
+Create a permitted transaction.
+
+Reconnect.
+
+Verify that the transaction synchronizes exactly once and that no data is lost.
+
+### Test 7: Google Sheets
+
+Create a transaction.
+
+Verify that it appears in the correct spreadsheet tab.
+
+Repeat the sync event.
+
+Verify that a duplicate row is not created.
+
+Temporarily make Sheets unavailable.
+
+Verify that Firestore retains the transaction and the sync queue retries.
+
+### Test 8: Final season report
+
+Generate a report using the test transactions.
+
+Verify all supplier balances, retailer balances, stock, sales, costs, profit and payments independently.
+
+Test returns, discounts, stock corrections, opening balances and partial payments too.
+
+---
+
+# 26. BUILD AND IMPLEMENTATION INSTRUCTIONS
+
+Build the actual application, not just a specification.
+
+Work through these implementation stages:
+
+PHASE 1:
+- Set up project structure.
+- Build Firebase integration.
+- Create authentication and device/member setup.
+- Configure Firestore and Security Rules.
+
+PHASE 2:
+- Build the complete simple mobile interface.
+- Build supplier and retailer management.
+- Build purchase, sales and payment entry.
+
+PHASE 3:
+- Implement product configuration.
+- Implement packing batches.
+- Implement inventory movements and costing.
+
+PHASE 4:
+- Implement expenses.
+- Implement ledgers.
+- Implement financial calculations.
+- Implement audit records.
+
+PHASE 5:
+- Implement season-end reporting.
+- Implement Google Sheets integration.
+- Implement synchronization and retry logic.
+
+PHASE 6:
+- Test the workflows.
+- Fix all errors.
+- Check responsive layouts.
+- Verify security rules.
+- Prepare deployment instructions.
+
+Do not leave buttons non-functional.
+
+Do not replace the database with localStorage.
+
+Do not use mock data as the application's actual database.
+
+Do not hardcode sample financial totals.
+
+Do not fake successful synchronization.
+
+Do not leave essential functions as TODOs.
+
+Do not simplify the financial engine by omitting inventory costing, party ledgers, partial payments or season-end reporting.
+
+If an integration needs external setup, build the actual integration code and provide the exact one-time configuration steps.
+
+---
+
+# 27. FINAL ACCEPTANCE CRITERIA
+
+The application is only ready when all the following are true:
+
+- Father can operate it without technical knowledge.
+- A purchase takes very few steps.
+- A sale takes very few steps.
+- 25–30+ suppliers and retailers can be maintained independently.
+- Every party has a correct ledger.
+- Every payment updates the corresponding balance.
+- Packing converts raw stock into finished stock correctly.
+- Inventory is automatically updated.
+- Product costing is maintained.
+- Profit is calculated without double-counting purchases or expenses.
+- Multiple devices share live business records.
+- Operator identity is recorded for every entry.
+- Offline entries are preserved and synchronized.
+- Google Sheets updates automatically.
+- Failed spreadsheet syncs are recoverable.
+- Transaction history is auditable.
+- The season-end report calculates all major business parameters.
+- The owner can export the final report as PDF and spreadsheet.
+- Firebase access is secured.
+- No essential business workflow depends on Gemini AI being available.
+
+**THE MOST IMPORTANT PRODUCT REQUIREMENT:**
+
+The person using this application should feel that they are simply maintaining a WhatsApp-like digital register.
+
+The owner should NOT feel that they are operating complicated accounting software.
+
+All complexity belongs in the background.
+
+Build the real working product with these priorities, in this order:
+
+1. Accuracy.
+2. Simplicity.
+3. Reliable data storage.
+4. Multi-device synchronization.
+5. Correct accounting.
+6. Automatic analysis.
+7. Season-end reporting.
+
+Do not sacrifice accounting correctness for a visually impressive interface.
