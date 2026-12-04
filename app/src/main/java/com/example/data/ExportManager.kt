@@ -14,6 +14,7 @@ import com.example.domain.SeasonFinalReport
 import com.example.model.Business
 import com.example.model.PartyRecord
 import com.example.model.SaleRecord
+import com.example.model.SaleType
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -130,23 +131,40 @@ object ExportManager {
         canvas.drawLine(36f, y, pageWidth - 36f, y, linePaint)
         y += 18f
 
-        // Table Header
-        canvas.drawText("Product", 36f, y, boldPaint)
-        canvas.drawText("Pack Size", 230f, y, boldPaint)
-        canvas.drawText("Packets", 315f, y, boldPaint)
-        canvas.drawText("Rate", 385f, y, boldPaint)
-        canvas.drawText("Total", 475f, y, boldPaint)
-        y += 8f
-        canvas.drawLine(36f, y, pageWidth - 36f, y, linePaint)
-        y += 18f
-
-        for (item in sale.items) {
-            canvas.drawText(item.productName.take(28), 36f, y, bodyPaint)
-            canvas.drawText(Formatters.formatPacketWeight(item.packetWeightGrams), 230f, y, bodyPaint)
-            canvas.drawText(item.packets.toString(), 320f, y, bodyPaint)
-            canvas.drawText(Formatters.formatRupees(item.ratePerPacketPaise), 385f, y, bodyPaint)
-            canvas.drawText(Formatters.formatRupees(item.lineTotalPaise), 475f, y, bodyPaint)
+        val isRawSale = SaleType.fromRaw(sale.saleType) == SaleType.RAW
+        if (isRawSale) {
+            canvas.drawText("Item", 36f, y, boldPaint)
+            canvas.drawText("Raw Weight", 240f, y, boldPaint)
+            canvas.drawText("Rate / kg", 360f, y, boldPaint)
+            canvas.drawText("Total", 475f, y, boldPaint)
+            y += 8f
+            canvas.drawLine(36f, y, pageWidth - 36f, y, linePaint)
             y += 18f
+
+            canvas.drawText("Raw Mungfali (Loose)", 36f, y, bodyPaint)
+            canvas.drawText(Formatters.formatWeight(sale.rawQuantityGrams), 240f, y, bodyPaint)
+            canvas.drawText(Formatters.formatRupees(sale.rawRatePerKgPaise), 360f, y, bodyPaint)
+            canvas.drawText(Formatters.formatRupees(sale.grossAmountPaise), 475f, y, bodyPaint)
+            y += 18f
+        } else {
+            // Table Header
+            canvas.drawText("Product", 36f, y, boldPaint)
+            canvas.drawText("Pack Size", 230f, y, boldPaint)
+            canvas.drawText("Packets", 315f, y, boldPaint)
+            canvas.drawText("Rate", 385f, y, boldPaint)
+            canvas.drawText("Total", 475f, y, boldPaint)
+            y += 8f
+            canvas.drawLine(36f, y, pageWidth - 36f, y, linePaint)
+            y += 18f
+
+            for (item in sale.items) {
+                canvas.drawText(item.productName.take(28), 36f, y, bodyPaint)
+                canvas.drawText(Formatters.formatPacketWeight(item.packetWeightGrams), 230f, y, bodyPaint)
+                canvas.drawText(item.packets.toString(), 320f, y, bodyPaint)
+                canvas.drawText(Formatters.formatRupees(item.ratePerPacketPaise), 385f, y, bodyPaint)
+                canvas.drawText(Formatters.formatRupees(item.lineTotalPaise), 475f, y, bodyPaint)
+                y += 18f
+            }
         }
 
         y += 8f
@@ -160,7 +178,11 @@ object ExportManager {
             y += 18f
         }
 
-        drawTotalRow("Total Packets / Weight:", "${sale.totalPackets} pkts (${Formatters.formatWeight(sale.totalWeightGrams)})")
+        if (isRawSale) {
+            drawTotalRow("Total Raw Weight:", Formatters.formatWeight(sale.rawQuantityGrams))
+        } else {
+            drawTotalRow("Total Packets / Weight:", "${sale.totalPackets} pkts (${Formatters.formatWeight(sale.totalWeightGrams)})")
+        }
         drawTotalRow("Gross Amount:", Formatters.formatRupees(sale.grossAmountPaise))
         if (sale.discountPaise > 0L) drawTotalRow("Discount:", "-${Formatters.formatRupees(sale.discountPaise)}")
         if (sale.deliveryChargePaise > 0L) drawTotalRow("Delivery Charge:", Formatters.formatRupees(sale.deliveryChargePaise))
@@ -266,11 +288,16 @@ object ExportManager {
         drawSection("SECTION A — BUSINESS SUMMARY")
         drawRow("Active Suppliers / Retailers", "${report.totalSuppliers} Suppliers  |  ${report.totalRetailers} Retailers")
         drawRow("Total Raw Purchased / Packed", "${Formatters.formatWeight(report.totalRawPurchasedGrams)}  /  ${Formatters.formatWeight(report.totalRawPackedGrams)}")
+        drawRow("Total Raw Sold Directly", "${Formatters.formatWeight(report.totalRawSoldGrams)} (Net ${Formatters.formatRupees(report.rawTradingStream.netSalesPaise)})")
         drawRow("Total Finished Weight Sold", "${Formatters.formatWeight(report.totalFinishedWeightSoldGrams)} (${report.totalPacketsSold} packets)")
         drawRow("Total Net Sales (excl. Tax)", Formatters.formatRupees(report.totalNetSalesPaise), bold = true)
+        drawRow("Raw Trading Gross Profit", "${Formatters.formatRupees(report.rawTradingStream.grossProfitPaise)} (${Formatters.formatPercent(report.rawTradingStream.grossMarginPercent)})")
+        drawRow("Packed Sales Gross Profit", "${Formatters.formatRupees(report.packedProductStream.grossProfitPaise)} (${Formatters.formatPercent(report.packedProductStream.grossMarginPercent)})")
         drawRow("Total Purchase Value (Landed)", Formatters.formatRupees(report.totalLandedPurchaseCostPaise))
         drawRow("Total Payments Received / Paid", "Recd: ${Formatters.formatRupees(report.totalRetailerReceiptsPaise)} | Paid: ${Formatters.formatRupees(report.totalSupplierPaymentsPaise)}")
         drawRow("Total Pending Receivables / Payables", "Rec: ${Formatters.formatRupees(report.totalOutstandingReceivablesPaise)} | Pay: ${Formatters.formatRupees(report.totalOutstandingPayablesPaise)}", bold = true)
+        drawRow("Unpaid Expense Bills", Formatters.formatRupees(report.totalUnpaidExpensesPaise))
+        drawRow("Closing Cash / Bank Balance", "Cash: ${Formatters.formatRupees(report.cashBankEstimate.cashBalancePaise)} | Bank: ${Formatters.formatRupees(report.cashBankEstimate.bankBalancePaise)}", bold = true)
         drawRow("Closing Raw Stock", "${Formatters.formatWeight(report.closingRawStock.availableGrams)} (Val: ${Formatters.formatRupees(report.closingRawStock.valuationPaise)})")
         drawRow("Closing Finished Stock", "${report.totalClosingFinishedPackets} pkts (Val: ${Formatters.formatRupees(report.totalClosingFinishedValuePaise)})")
         drawRow("Total Operating & Other Expenses", Formatters.formatRupees(report.totalRelevantExpensesPaise))
@@ -386,11 +413,20 @@ object ExportManager {
         sb.appendLine("SECTION A: BUSINESS SUMMARY")
         sb.appendLine("Metric,Value")
         sb.appendLine("Total Net Sales,${esc(Formatters.formatRupees(report.totalNetSalesPaise, true))}")
+        sb.appendLine("Raw Trading Net Sales,${esc(Formatters.formatRupees(report.rawTradingStream.netSalesPaise, true))}")
+        sb.appendLine("Raw Trading COGS,${esc(Formatters.formatRupees(report.rawTradingStream.cogsPaise, true))}")
+        sb.appendLine("Raw Trading Gross Profit,${esc(Formatters.formatRupees(report.rawTradingStream.grossProfitPaise, true))}")
+        sb.appendLine("Packed Products Net Sales,${esc(Formatters.formatRupees(report.packedProductStream.netSalesPaise, true))}")
+        sb.appendLine("Packed Products COGS,${esc(Formatters.formatRupees(report.packedProductStream.cogsPaise, true))}")
+        sb.appendLine("Packed Products Gross Profit,${esc(Formatters.formatRupees(report.packedProductStream.grossProfitPaise, true))}")
         sb.appendLine("Total Purchase Value,${esc(Formatters.formatRupees(report.totalLandedPurchaseCostPaise, true))}")
         sb.appendLine("Cost of Goods Sold,${esc(Formatters.formatRupees(report.cogsPaise, true))}")
         sb.appendLine("Gross Profit,${esc(Formatters.formatRupees(report.grossProfitPaise, true))}")
         sb.appendLine("Total Relevant Expenses,${esc(Formatters.formatRupees(report.totalRelevantExpensesPaise, true))}")
         sb.appendLine("Net Profit Before Tax,${esc(Formatters.formatRupees(report.netProfitBeforeTaxPaise, true))}")
+        sb.appendLine("Closing Cash Balance,${esc(Formatters.formatRupees(report.cashBankEstimate.cashBalancePaise, true))}")
+        sb.appendLine("Closing Bank Balance,${esc(Formatters.formatRupees(report.cashBankEstimate.bankBalancePaise, true))}")
+        sb.appendLine("Unpaid Expense Bills,${esc(Formatters.formatRupees(report.totalUnpaidExpensesPaise, true))}")
         sb.appendLine("Outstanding Receivables,${esc(Formatters.formatRupees(report.totalOutstandingReceivablesPaise, true))}")
         sb.appendLine("Outstanding Payables,${esc(Formatters.formatRupees(report.totalOutstandingPayablesPaise, true))}")
         sb.appendLine("Closing Raw Stock,${esc(Formatters.formatWeight(report.closingRawStock.availableGrams))}")

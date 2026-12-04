@@ -13,8 +13,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
 
 /**
- * Atomic transactional writer for all financial records, inventory movements, audit logs,
- * owner reversals, season snapshots, and idempotent Google Sheets sync queue events.
+ * Atomic transactional writer for all financial records, separate expense payment ledger,
+ * dual-stream (packed & raw) sales, smart multi-variant packing batches (with atomic edit-via-reversal),
+ * inventory movements, audit logs, owner reversals, season snapshots, and idempotent sync queue events.
  */
 class TransactionRepository(
     private val businessRepo: BusinessRepository
@@ -60,7 +61,6 @@ class TransactionRepository(
         logData["reason"] = reason.take(300)
         set(bizRef.collection("auditLogs").document(logId), logData)
 
-        // Stable idempotent sync key: entityType_entityId prevents duplicate rows on retry
         val syncId = "${entityType}_${entityId}${syncIdSuffix}".take(120)
         set(
             bizRef.collection("syncQueue").document(syncId),
@@ -124,6 +124,7 @@ class TransactionRepository(
             data["bagCount"] = maxOf(0L, bagCount)
             data["basicAmountPaise"] = calc.basicAmountPaise
             data["additionalCostPaise"] = calc.additionalCostPaise
+            data["additionalCostPaidSeparately"] = calc.additionalCostPaidSeparately
             data["discountPaise"] = calc.discountPaise
             data["finalAmountPaise"] = calc.finalAmountPaise
             data["landedCostPaise"] = calc.landedCostPaise
@@ -136,8 +137,7 @@ class TransactionRepository(
             data["updatedByMemberName"] = operator.name
             batch.set(bizRef.collection("purchases").document(purchaseId), data)
 
-            // Raw Inventory Movement (+acceptedGrams)
-            val movId = "mov_pur_$purchaseId"
+            // Raw Inventory Movement (+acceptedGrams at landedCostPaise)
             val mov = auditBaseMap(business, uid, operator, deviceId)
             mov["dateMillis"] = dateMillis
             mov["stockType"] = StockType.RAW.name
@@ -149,9 +149,10 @@ class TransactionRepository(
             mov["costPaise"] = calc.landedCostPaise
             mov["linkedRecordId"] = purchaseId
             mov["reason"] = "Purchase from ${supplier.name}"
-            batch.set(bizRef.collection("inventoryMovements").document(movId), mov)
+            mov["status"] = EntryStatus.POSTED.name
+            batch.set(bizRef.collection("inventoryMovements").document("mov_pur_$purchaseId"), mov)
 
-            // Linked immediate payment if paidNowPaise > 0
+            // Linked immediate supplier payment if paidNowPaise > 0
             if (paidNowPaise > 0L) {
                 val payId = "pay_pur_$purchaseId"
                 val pay = auditBaseMap(business, uid, operator, deviceId)
@@ -161,6 +162,7 @@ class TransactionRepository(
                 pay["dateMillis"] = dateMillis
                 pay["amountPaise"] = paidNowPaise
                 pay["mode"] = paymentMode.name
+                pay["account"] = PaymentAccount.fromMode(paymentMode).name
                 pay["referenceNumber"] = billNumber.trim().take(80)
                 pay["linkedInvoiceId"] = purchaseId
                 pay["allocatedAmountPaise"] = minOf(paidNowPaise, calc.finalAmountPaise)
@@ -181,7 +183,7 @@ class TransactionRepository(
                 entityType = "purchases",
                 entityId = purchaseId,
                 tabName = "Purchases",
-                summary = "Purchase ${Formatters.formatWeight(calc.acceptedGrams)} from ${supplier.name} = ${Formatters.formatRupees(calc.finalAmountPaise)} (Paid ${Formatters.formatRupees(paidNowPaise)})"
+                summary = "Purchase ${Formatters.formatWeight(calc.acceptedGrams)} from ${supplier.name} = ${Formatters.formatRupees(calc.finalAmountPaise)} (Landed ${Formatters.formatRupees(calc.landedCostPaise)}, Paid ${Formatters.formatRupees(paidNowPaise)})"
             )
 
             batch.commit().await()
@@ -194,6 +196,9 @@ class TransactionRepository(
         }
     }
 
+    /**
+     * Backward-compatible single-product packing wrapper.
+     */
     suspend fun recordPackingBatch(
         business: Business,
         product: ProductRecord,
@@ -206,25 +211,96 @@ class TransactionRepository(
         operator: MemberProfile,
         deviceId: String
     ): Result<String> {
+        return recordSmartPackingBatch(
+            business = business,
+            dateMillis = dateMillis,
+            batchCode = batchCode,
+            rawLotPurchaseId = rawLotPurchaseId,
+            calc = calc,
+            varianceReason = "",
+            notes = notes,
+            editedFromBatchId = "",
+            operator = operator,
+            deviceId = deviceId
+        )
+    }
+
+    /**
+     * Records a Smart Multi-Variant Packing Batch (supports 1 or many output packet sizes,
+     * recoverable unused raw returned to godown, spillage/other loss, defective packets, and variance audit).
+     * When editedFromBatchId is non-blank (Owner edit), atomically reverses the old batch and its movements
+     * in the same Firestore WriteBatch so inventory & costing remain 100% consistent.
+     */
+    suspend fun recordSmartPackingBatch(
+        business: Business,
+        dateMillis: Long,
+        batchCode: String,
+        rawLotPurchaseId: String,
+        calc: PackingCalcResult,
+        varianceReason: String,
+        notes: String,
+        editedFromBatchId: String = "",
+        operator: MemberProfile,
+        deviceId: String
+    ): Result<String> {
         val batchId = Formatters.generateId("pck")
         val path = "businesses/${business.id}/packingBatches/$batchId"
         return try {
             val uid = businessRepo.requireUserId()
-            require(calc.rawConsumedGrams > 0L) { "Raw consumed quantity must be > 0." }
-            require(packetsProduced > 0L) { "Packets produced must be > 0." }
+            val goodPackets = calc.variants.sumOf { it.packetsProduced }
+            require(calc.rawConsumedGrams > 0L) { "Net raw consumed quantity must be > 0." }
+            require(goodPackets > 0L) { "At least one good packet must be produced." }
+            require(calc.variants.isNotEmpty()) { "Add at least one output product variant." }
+            if (editedFromBatchId.isNotBlank()) {
+                require(MemberRole.fromRaw(operator.role) == MemberRole.OWNER) { "Only Owner/Admin can edit posted packing batches." }
+            }
 
             val bizRef = db.collection("businesses").document(business.id)
             val wb = db.batch()
+
+            // If editing an existing batch, atomically reverse the prior batch first
+            if (editedFromBatchId.isNotBlank()) {
+                wb.update(
+                    bizRef.collection("packingBatches").document(editedFromBatchId),
+                    mapOf(
+                        "status" to EntryStatus.REVERSED.name,
+                        "reversalReason" to "Replaced by edited batch $batchCode ($batchId)".take(300),
+                        "updatedByMemberId" to operator.id,
+                        "updatedByMemberName" to operator.name,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            val single = calc.variants.singleOrNull()
+            val primaryProductId = single?.productId ?: "MULTI"
+            val primaryProductName = single?.productName ?: "Multi (${calc.variants.size} sizes)"
+            val primaryWeight = single?.packetWeightGrams ?: 0L
+
+            val variantMaps = calc.variants.map { v ->
+                mapOf(
+                    "productId" to v.productId,
+                    "productName" to v.productName,
+                    "packetWeightGrams" to v.packetWeightGrams,
+                    "packetsProduced" to v.packetsProduced,
+                    "defectivePackets" to v.defectivePackets,
+                    "expectedRawGrams" to v.expectedRawGrams,
+                    "packagingCostPaise" to v.packagingCostPaise,
+                    "allocatedRawCostPaise" to v.allocatedRawCostPaise,
+                    "allocatedTotalCostPaise" to v.allocatedTotalCostPaise,
+                    "costPerPacketPaise" to v.costPerPacketPaise
+                )
+            }
 
             val data = auditBaseMap(business, uid, operator, deviceId)
             data["batchCode"] = batchCode.trim().take(64)
             data["dateMillis"] = dateMillis
             data["rawLotPurchaseId"] = rawLotPurchaseId.take(128)
             data["rawConsumedGrams"] = calc.rawConsumedGrams
-            data["productId"] = product.id
-            data["productName"] = product.name
-            data["packetWeightGrams"] = product.packetWeightGrams
-            data["packetsProduced"] = packetsProduced
+            data["productId"] = primaryProductId
+            data["productName"] = primaryProductName.take(120)
+            data["packetWeightGrams"] = primaryWeight
+            data["packetsProduced"] = goodPackets
             data["finishedNetGrams"] = calc.finishedNetGrams
             data["wastageGrams"] = calc.wastageGrams
             data["rawMaterialCostPaise"] = calc.rawMaterialCostPaise
@@ -233,6 +309,16 @@ class TransactionRepository(
             data["otherPackingCostPaise"] = calc.otherPackingCostPaise
             data["totalBatchCostPaise"] = calc.totalBatchCostPaise
             data["costPerPacketPaise"] = calc.costPerPacketPaise
+            data["variants"] = variantMaps
+            data["expectedRawGrams"] = calc.expectedRawGrams
+            data["extraRawUsageGrams"] = calc.extraRawUsageGrams
+            data["recoverableUnusedRawGrams"] = calc.recoverableUnusedRawGrams
+            data["spillageLossGrams"] = calc.spillageLossGrams
+            data["otherLossGrams"] = calc.otherLossGrams
+            data["defectivePacketsTotal"] = calc.defectivePacketsTotal
+            data["varianceGrams"] = calc.varianceGrams
+            data["varianceReason"] = varianceReason.trim().take(300)
+            data["editedFromBatchId"] = editedFromBatchId.take(128)
             data["notes"] = notes.trim().take(500)
             data["status"] = EntryStatus.POSTED.name
             data["reversalReason"] = ""
@@ -240,7 +326,7 @@ class TransactionRepository(
             data["updatedByMemberName"] = operator.name
             wb.set(bizRef.collection("packingBatches").document(batchId), data)
 
-            // Movement 1: Raw Consumption (-rawConsumedGrams)
+            // Movement 1: Net Raw Consumption (-rawConsumedGrams)
             val rawMov = auditBaseMap(business, uid, operator, deviceId)
             rawMov["dateMillis"] = dateMillis
             rawMov["stockType"] = StockType.RAW.name
@@ -251,37 +337,78 @@ class TransactionRepository(
             rawMov["packetsDelta"] = 0L
             rawMov["costPaise"] = -calc.rawMaterialCostPaise
             rawMov["linkedRecordId"] = batchId
-            rawMov["reason"] = "Packed into ${product.name} ($packetsProduced pkts)"
+            rawMov["reason"] = "Packed $primaryProductName ($goodPackets pkts; Gross ${Formatters.formatWeight(calc.grossIssuedRawGrams)} - Recov ${Formatters.formatWeight(calc.recoverableUnusedRawGrams)})"
+            rawMov["status"] = EntryStatus.POSTED.name
             wb.set(bizRef.collection("inventoryMovements").document("mov_raw_$batchId"), rawMov)
 
-            // Movement 2: Finished Produced (+packetsProduced, +finishedNetGrams)
-            val finMov = auditBaseMap(business, uid, operator, deviceId)
-            finMov["dateMillis"] = dateMillis
-            finMov["stockType"] = StockType.FINISHED.name
-            finMov["movementType"] = MovementType.FINISHED_PRODUCED.name
-            finMov["productId"] = product.id
-            finMov["productName"] = product.name
-            finMov["quantityGramsDelta"] = calc.finishedNetGrams
-            finMov["packetsDelta"] = packetsProduced
-            finMov["costPaise"] = calc.totalBatchCostPaise
-            finMov["linkedRecordId"] = batchId
-            finMov["reason"] = "Batch $batchCode produced"
-            wb.set(bizRef.collection("inventoryMovements").document("mov_fin_$batchId"), finMov)
+            // Movement 2: Finished Produced per variant
+            calc.variants.forEachIndexed { idx, v ->
+                if (v.packetsProduced > 0L) {
+                    val finMov = auditBaseMap(business, uid, operator, deviceId)
+                    finMov["dateMillis"] = dateMillis
+                    finMov["stockType"] = StockType.FINISHED.name
+                    finMov["movementType"] = MovementType.FINISHED_PRODUCED.name
+                    finMov["productId"] = v.productId
+                    finMov["productName"] = v.productName
+                    finMov["quantityGramsDelta"] = v.packetsProduced * v.packetWeightGrams
+                    finMov["packetsDelta"] = v.packetsProduced
+                    finMov["costPaise"] = v.allocatedTotalCostPaise
+                    finMov["linkedRecordId"] = batchId
+                    finMov["reason"] = "Batch $batchCode produced (${v.packetsProduced} pkts @ ${Formatters.formatRupees(v.costPerPacketPaise)}/pkt)"
+                    finMov["status"] = EntryStatus.POSTED.name
+                    wb.set(bizRef.collection("inventoryMovements").document("mov_fin_${batchId}_$idx"), finMov)
+                }
+            }
 
-            // Movement 3 (informational process loss record if wastage > 0)
+            // Movement 3: Informational recoverable raw returned (already netted out of rawConsumedGrams)
+            if (calc.recoverableUnusedRawGrams > 0L) {
+                val recMov = auditBaseMap(business, uid, operator, deviceId)
+                recMov["dateMillis"] = dateMillis
+                recMov["stockType"] = StockType.RAW.name
+                recMov["movementType"] = MovementType.PACKING_RECOVERABLE_RETURN.name
+                recMov["productId"] = ""
+                recMov["productName"] = "Raw Mungfali"
+                recMov["quantityGramsDelta"] = 0L
+                recMov["packetsDelta"] = 0L
+                recMov["costPaise"] = 0L
+                recMov["linkedRecordId"] = batchId
+                recMov["reason"] = "Recoverable unused raw ${Formatters.formatWeight(calc.recoverableUnusedRawGrams)} returned to godown ($batchCode)"
+                recMov["status"] = EntryStatus.POSTED.name
+                wb.set(bizRef.collection("inventoryMovements").document("mov_rec_$batchId"), recMov)
+            }
+
+            // Movement 4: Informational process loss / wastage
             if (calc.wastageGrams > 0L) {
                 val wasteMov = auditBaseMap(business, uid, operator, deviceId)
                 wasteMov["dateMillis"] = dateMillis
                 wasteMov["stockType"] = StockType.RAW.name
                 wasteMov["movementType"] = MovementType.WASTAGE.name
-                wasteMov["productId"] = product.id
-                wasteMov["productName"] = product.name
-                wasteMov["quantityGramsDelta"] = 0L // Already deducted in full rawConsumedGrams
+                wasteMov["productId"] = primaryProductId
+                wasteMov["productName"] = primaryProductName.take(120)
+                wasteMov["quantityGramsDelta"] = 0L
                 wasteMov["packetsDelta"] = 0L
                 wasteMov["costPaise"] = 0L
                 wasteMov["linkedRecordId"] = batchId
-                wasteMov["reason"] = "Process loss ${Formatters.formatWeight(calc.wastageGrams)} in $batchCode"
+                wasteMov["reason"] = "Process loss ${Formatters.formatWeight(calc.wastageGrams)} (Spillage ${Formatters.formatWeight(calc.spillageLossGrams)}, Other ${Formatters.formatWeight(calc.otherLossGrams)}) in $batchCode"
+                wasteMov["status"] = EntryStatus.POSTED.name
                 wb.set(bizRef.collection("inventoryMovements").document("mov_wst_$batchId"), wasteMov)
+            }
+
+            // Movement 5: Informational defective packets
+            if (calc.defectivePacketsTotal > 0L) {
+                val defMov = auditBaseMap(business, uid, operator, deviceId)
+                defMov["dateMillis"] = dateMillis
+                defMov["stockType"] = StockType.FINISHED.name
+                defMov["movementType"] = MovementType.DEFECTIVE_PACKETS.name
+                defMov["productId"] = primaryProductId
+                defMov["productName"] = primaryProductName.take(120)
+                defMov["quantityGramsDelta"] = 0L
+                defMov["packetsDelta"] = 0L
+                defMov["costPaise"] = 0L
+                defMov["linkedRecordId"] = batchId
+                defMov["reason"] = "${calc.defectivePacketsTotal} defective packet(s) excluded from saleable stock in $batchCode"
+                defMov["status"] = EntryStatus.POSTED.name
+                wb.set(bizRef.collection("inventoryMovements").document("mov_def_$batchId"), defMov)
             }
 
             wb.enqueueAuditAndSync(
@@ -289,11 +416,12 @@ class TransactionRepository(
                 uid = uid,
                 operator = operator,
                 deviceId = deviceId,
-                action = "CREATE_PACKING",
+                action = if (editedFromBatchId.isNotBlank()) "EDIT_PACKING" else "CREATE_PACKING",
                 entityType = "packingBatches",
                 entityId = batchId,
                 tabName = "Packing Batches",
-                summary = "Packing $batchCode: ${Formatters.formatWeight(calc.rawConsumedGrams)} raw -> $packetsProduced x ${product.name} (Cost ${Formatters.formatRupees(calc.costPerPacketPaise)}/pkt)"
+                summary = "Packing $batchCode: ${Formatters.formatWeight(calc.rawConsumedGrams)} net raw -> $goodPackets pkts ($primaryProductName, Yield ${Formatters.formatPercent(calc.yieldPercent)})",
+                reason = varianceReason.trim()
             )
 
             wb.commit().await()
@@ -323,7 +451,7 @@ class TransactionRepository(
         val path = "businesses/${business.id}/sales/$saleId"
         return try {
             val uid = businessRepo.requireUserId()
-            require(pricedItemsWithCogs.isNotEmpty()) { "Add at least one product to save a sale." }
+            require(pricedItemsWithCogs.isNotEmpty()) { "Add at least one product to save a packed sale." }
             require(calc.totalPackets > 0L) { "Total packets must be > 0." }
 
             val bizRef = db.collection("businesses").document(business.id)
@@ -343,11 +471,16 @@ class TransactionRepository(
             }
 
             val data = auditBaseMap(business, uid, operator, deviceId)
+            data["saleType"] = SaleType.PACKED.name
             data["invoiceNumber"] = invoiceNumber.trim().take(64)
             data["retailerId"] = retailer.id
             data["retailerName"] = retailer.name
             data["dateMillis"] = dateMillis
             data["items"] = itemMaps
+            data["rawQuantityGrams"] = 0L
+            data["rawRateBasis"] = RateBasis.PER_KG.name
+            data["rawRateInputPaise"] = 0L
+            data["rawRatePerKgPaise"] = 0L
             data["totalPackets"] = calc.totalPackets
             data["totalWeightGrams"] = calc.totalWeightGrams
             data["grossAmountPaise"] = calc.grossAmountPaise
@@ -367,7 +500,6 @@ class TransactionRepository(
             data["updatedByMemberName"] = operator.name
             wb.set(bizRef.collection("sales").document(saleId), data)
 
-            // Finished stock movements per line item
             pricedItemsWithCogs.forEachIndexed { idx, item ->
                 val mov = auditBaseMap(business, uid, operator, deviceId)
                 mov["dateMillis"] = dateMillis
@@ -380,10 +512,10 @@ class TransactionRepository(
                 mov["costPaise"] = -item.lineCogsPaise
                 mov["linkedRecordId"] = saleId
                 mov["reason"] = "Sale $invoiceNumber to ${retailer.name}"
+                mov["status"] = EntryStatus.POSTED.name
                 wb.set(bizRef.collection("inventoryMovements").document("mov_sal_${saleId}_$idx"), mov)
             }
 
-            // Linked immediate payment receipt if receivedNowPaise > 0
             if (calc.receivedNowPaise > 0L) {
                 val payId = "pay_sal_$saleId"
                 val pay = auditBaseMap(business, uid, operator, deviceId)
@@ -393,6 +525,7 @@ class TransactionRepository(
                 pay["dateMillis"] = dateMillis
                 pay["amountPaise"] = calc.receivedNowPaise
                 pay["mode"] = paymentMode.name
+                pay["account"] = PaymentAccount.fromMode(paymentMode).name
                 pay["referenceNumber"] = invoiceNumber.trim().take(80)
                 pay["linkedInvoiceId"] = saleId
                 pay["allocatedAmountPaise"] = minOf(calc.receivedNowPaise, calc.grandTotalPaise)
@@ -413,7 +546,123 @@ class TransactionRepository(
                 entityType = "sales",
                 entityId = saleId,
                 tabName = "Sales",
-                summary = "Sale $invoiceNumber to ${retailer.name}: ${calc.totalPackets} pkts = ${Formatters.formatRupees(calc.grandTotalPaise)} (Recd ${Formatters.formatRupees(calc.receivedNowPaise)})"
+                summary = "Packed Sale $invoiceNumber to ${retailer.name}: ${calc.totalPackets} pkts = ${Formatters.formatRupees(calc.grandTotalPaise)} (Recd ${Formatters.formatRupees(calc.receivedNowPaise)})"
+            )
+
+            wb.commit().await()
+            Result.success(saleId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Records a direct Raw Mungfali Trading Sale (deducts from Raw Stock, computes FIFO/Weighted-Avg Raw COGS,
+     * posts to Retailer ledger, and records immediate cash/bank receipt if receivedNowPaise > 0).
+     */
+    suspend fun recordRawSale(
+        business: Business,
+        retailer: PartyRecord,
+        invoiceNumber: String,
+        dateMillis: Long,
+        rawRateBasis: RateBasis,
+        rawRateInputPaise: Long,
+        calc: SaleCalcResult,
+        rawCogsPaise: Long,
+        paymentMode: PaymentMode,
+        negativeStockOverride: Boolean,
+        notes: String,
+        operator: MemberProfile,
+        deviceId: String
+    ): Result<String> {
+        val saleId = Formatters.generateId("rsal")
+        val path = "businesses/${business.id}/sales/$saleId"
+        return try {
+            val uid = businessRepo.requireUserId()
+            require(calc.rawQuantityGrams > 0L) { "Raw sale quantity must be > 0." }
+
+            val bizRef = db.collection("businesses").document(business.id)
+            val wb = db.batch()
+
+            val data = auditBaseMap(business, uid, operator, deviceId)
+            data["saleType"] = SaleType.RAW.name
+            data["invoiceNumber"] = invoiceNumber.trim().take(64)
+            data["retailerId"] = retailer.id
+            data["retailerName"] = retailer.name
+            data["dateMillis"] = dateMillis
+            data["items"] = emptyList<Map<String, Any>>()
+            data["rawQuantityGrams"] = calc.rawQuantityGrams
+            data["rawRateBasis"] = rawRateBasis.name
+            data["rawRateInputPaise"] = maxOf(0L, rawRateInputPaise)
+            data["rawRatePerKgPaise"] = calc.rawRatePerKgPaise
+            data["totalPackets"] = 0L
+            data["totalWeightGrams"] = calc.rawQuantityGrams
+            data["grossAmountPaise"] = calc.grossAmountPaise
+            data["discountPaise"] = calc.discountPaise
+            data["deliveryChargePaise"] = calc.deliveryChargePaise
+            data["taxPaise"] = calc.taxPaise
+            data["netSaleAmountPaise"] = calc.netSaleAmountPaise
+            data["grandTotalPaise"] = calc.grandTotalPaise
+            data["receivedNowPaise"] = calc.receivedNowPaise
+            data["paymentMode"] = paymentMode.name
+            data["cogsPaise"] = maxOf(0L, rawCogsPaise)
+            data["negativeStockOverride"] = negativeStockOverride
+            data["notes"] = notes.trim().take(500)
+            data["status"] = EntryStatus.POSTED.name
+            data["reversalReason"] = ""
+            data["updatedByMemberId"] = operator.id
+            data["updatedByMemberName"] = operator.name
+            wb.set(bizRef.collection("sales").document(saleId), data)
+
+            // Raw stock deduction movement
+            val mov = auditBaseMap(business, uid, operator, deviceId)
+            mov["dateMillis"] = dateMillis
+            mov["stockType"] = StockType.RAW.name
+            mov["movementType"] = MovementType.RAW_SALE_DISPATCHED.name
+            mov["productId"] = ""
+            mov["productName"] = "Raw Mungfali"
+            mov["quantityGramsDelta"] = -calc.rawQuantityGrams
+            mov["packetsDelta"] = 0L
+            mov["costPaise"] = -maxOf(0L, rawCogsPaise)
+            mov["linkedRecordId"] = saleId
+            mov["reason"] = "Raw Sale $invoiceNumber to ${retailer.name}"
+            mov["status"] = EntryStatus.POSTED.name
+            wb.set(bizRef.collection("inventoryMovements").document("mov_rsal_$saleId"), mov)
+
+            if (calc.receivedNowPaise > 0L) {
+                val payId = "pay_sal_$saleId"
+                val pay = auditBaseMap(business, uid, operator, deviceId)
+                pay["direction"] = PaymentDirection.RETAILER_RECEIPT.name
+                pay["partyId"] = retailer.id
+                pay["partyName"] = retailer.name
+                pay["dateMillis"] = dateMillis
+                pay["amountPaise"] = calc.receivedNowPaise
+                pay["mode"] = paymentMode.name
+                pay["account"] = PaymentAccount.fromMode(paymentMode).name
+                pay["referenceNumber"] = invoiceNumber.trim().take(80)
+                pay["linkedInvoiceId"] = saleId
+                pay["allocatedAmountPaise"] = minOf(calc.receivedNowPaise, calc.grandTotalPaise)
+                pay["notes"] = "Received with raw sale $invoiceNumber"
+                pay["status"] = EntryStatus.POSTED.name
+                pay["reversalReason"] = ""
+                pay["updatedByMemberId"] = operator.id
+                pay["updatedByMemberName"] = operator.name
+                wb.set(bizRef.collection("payments").document(payId), pay)
+            }
+
+            wb.enqueueAuditAndSync(
+                business = business,
+                uid = uid,
+                operator = operator,
+                deviceId = deviceId,
+                action = "CREATE_RAW_SALE",
+                entityType = "sales",
+                entityId = saleId,
+                tabName = "Sales",
+                summary = "Raw Sale $invoiceNumber to ${retailer.name}: ${Formatters.formatWeight(calc.rawQuantityGrams)} @ ${Formatters.formatRupees(calc.rawRatePerKgPaise)}/kg = ${Formatters.formatRupees(calc.grandTotalPaise)}"
             )
 
             wb.commit().await()
@@ -456,6 +705,7 @@ class TransactionRepository(
             data["dateMillis"] = dateMillis
             data["amountPaise"] = amountPaise
             data["mode"] = mode.name
+            data["account"] = PaymentAccount.fromMode(mode).name
             data["referenceNumber"] = referenceNumber.trim().take(80)
             data["linkedInvoiceId"] = linkedInvoiceId.trim().take(128)
             data["allocatedAmountPaise"] = safeAllocated
@@ -490,6 +740,10 @@ class TransactionRepository(
         }
     }
 
+    /**
+     * Records an ExpenseRecord (accrual cost) AND optionally an immediate ExpensePaymentRecord
+     * (cash/bank outflow) if paidNowPaise > 0. Supports Full Paid, Partial Payment, or Unpaid (Pay Later).
+     */
     suspend fun recordExpense(
         business: Business,
         dateMillis: Long,
@@ -503,7 +757,10 @@ class TransactionRepository(
         linkedRecordId: String,
         includedInBatchCost: Boolean,
         operator: MemberProfile,
-        deviceId: String
+        deviceId: String,
+        paidNowPaise: Long = amountPaise,
+        paymentDateMillis: Long = dateMillis,
+        paymentReference: String = ""
     ): Result<String> {
         val expId = Formatters.generateId("exp")
         val path = "businesses/${business.id}/expenses/$expId"
@@ -511,6 +768,12 @@ class TransactionRepository(
             val uid = businessRepo.requireUserId()
             require(amountPaise > 0L) { "Expense amount must be greater than zero." }
             require(category.trim().isNotEmpty()) { "Expense category is required." }
+            val safePaidNow = paidNowPaise.coerceIn(0L, amountPaise)
+            val statusEnum = when {
+                safePaidNow >= amountPaise -> ExpensePaymentStatus.PAID
+                safePaidNow > 0L -> ExpensePaymentStatus.PARTIALLY_PAID
+                else -> ExpensePaymentStatus.UNPAID
+            }
 
             val bizRef = db.collection("businesses").document(business.id)
             val wb = db.batch()
@@ -525,11 +788,34 @@ class TransactionRepository(
             data["partyName"] = partyName.take(120)
             data["linkedRecordId"] = linkedRecordId.take(128)
             data["includedInBatchCost"] = includedInBatchCost
+            data["paymentStatus"] = statusEnum.name
+            data["paidAmountPaise"] = safePaidNow
             data["status"] = EntryStatus.POSTED.name
             data["reversalReason"] = ""
             data["updatedByMemberId"] = operator.id
             data["updatedByMemberName"] = operator.name
             wb.set(bizRef.collection("expenses").document(expId), data)
+
+            // Create dedicated ExpensePaymentRecord only for actual money paid now!
+            if (safePaidNow > 0L) {
+                val epayId = "epay_init_$expId"
+                val epay = auditBaseMap(business, uid, operator, deviceId)
+                epay["expenseId"] = expId
+                epay["expenseCategory"] = category.trim().take(80)
+                epay["partyId"] = partyId.take(128)
+                epay["partyName"] = partyName.take(120)
+                epay["dateMillis"] = paymentDateMillis
+                epay["amountPaise"] = safePaidNow
+                epay["mode"] = mode.name
+                epay["account"] = PaymentAccount.fromMode(mode).name
+                epay["referenceNumber"] = paymentReference.trim().take(80)
+                epay["description"] = description.trim().ifBlank { "Payment for ${category.trim()}" }.take(300)
+                epay["status"] = EntryStatus.POSTED.name
+                epay["reversalReason"] = ""
+                epay["updatedByMemberId"] = operator.id
+                epay["updatedByMemberName"] = operator.name
+                wb.set(bizRef.collection("expensePayments").document(epayId), epay)
+            }
 
             wb.enqueueAuditAndSync(
                 business = business,
@@ -540,7 +826,7 @@ class TransactionRepository(
                 entityType = "expenses",
                 entityId = expId,
                 tabName = "Expenses",
-                summary = "Expense ${category.trim()}: ${Formatters.formatRupees(amountPaise)} (${mode.name})"
+                summary = "Expense ${category.trim()}: ${Formatters.formatRupees(amountPaise)} (${statusEnum.name}, Paid ${Formatters.formatRupees(safePaidNow)} via ${mode.name})"
             )
 
             wb.commit().await()
@@ -549,6 +835,169 @@ class TransactionRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Records an actual subsequent payment (partial or full) against an existing ExpenseRecord.
+     * Atomically creates a unique ExpensePaymentRecord and updates the parent ExpenseRecord's
+     * paidAmountPaise and paymentStatus.
+     */
+    suspend fun recordExpensePayment(
+        business: Business,
+        expense: ExpenseRecord,
+        existingPaidPaise: Long,
+        amountPaise: Long,
+        paymentDateMillis: Long,
+        mode: PaymentMode,
+        referenceNumber: String,
+        description: String,
+        operator: MemberProfile,
+        deviceId: String
+    ): Result<String> {
+        val epayId = Formatters.generateId("epay")
+        val path = "businesses/${business.id}/expensePayments/$epayId"
+        return try {
+            val uid = businessRepo.requireUserId()
+            require(amountPaise > 0L) { "Payment amount must be greater than zero." }
+            val remaining = maxOf(0L, expense.amountPaise - existingPaidPaise)
+            require(amountPaise <= remaining) { "Payment exceeds outstanding expense balance (${Formatters.formatRupees(remaining)})." }
+
+            val newPaidTotal = existingPaidPaise + amountPaise
+            val newStatus = if (newPaidTotal >= expense.amountPaise) ExpensePaymentStatus.PAID else ExpensePaymentStatus.PARTIALLY_PAID
+
+            val bizRef = db.collection("businesses").document(business.id)
+            val wb = db.batch()
+
+            val epay = auditBaseMap(business, uid, operator, deviceId)
+            epay["expenseId"] = expense.id
+            epay["expenseCategory"] = expense.category.take(80)
+            epay["partyId"] = expense.partyId.take(128)
+            epay["partyName"] = expense.partyName.take(120)
+            epay["dateMillis"] = paymentDateMillis
+            epay["amountPaise"] = amountPaise
+            epay["mode"] = mode.name
+            epay["account"] = PaymentAccount.fromMode(mode).name
+            epay["referenceNumber"] = referenceNumber.trim().take(80)
+            epay["description"] = description.trim().ifBlank { "Settlement for ${expense.category}" }.take(300)
+            epay["status"] = EntryStatus.POSTED.name
+            epay["reversalReason"] = ""
+            epay["updatedByMemberId"] = operator.id
+            epay["updatedByMemberName"] = operator.name
+            wb.set(bizRef.collection("expensePayments").document(epayId), epay)
+
+            wb.update(
+                bizRef.collection("expenses").document(expense.id),
+                mapOf(
+                    "paymentStatus" to newStatus.name,
+                    "paidAmountPaise" to newPaidTotal,
+                    "updatedByMemberId" to operator.id,
+                    "updatedByMemberName" to operator.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+
+            wb.enqueueAuditAndSync(
+                business = business,
+                uid = uid,
+                operator = operator,
+                deviceId = deviceId,
+                action = "CREATE_EXPENSE_PAYMENT",
+                entityType = "expensePayments",
+                entityId = epayId,
+                tabName = "Expenses",
+                summary = "Paid ${Formatters.formatRupees(amountPaise)} for ${expense.category} (${mode.name}) -> ${newStatus.name}"
+            )
+
+            wb.commit().await()
+            Result.success(epayId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Resolves a legacy ExpenseRecord (created before the separate ExpensePayment ledger):
+     * - markAsPaid=true: creates an idempotent ExpensePaymentRecord (epay_leg_<expenseId>) and marks PAID.
+     * - markAsPaid=false: marks UNPAID (zero cash/bank reduction until paid later).
+     */
+    suspend fun resolveLegacyExpense(
+        business: Business,
+        expense: ExpenseRecord,
+        markAsPaid: Boolean,
+        paymentMode: PaymentMode,
+        paymentDateMillis: Long,
+        operator: MemberProfile,
+        deviceId: String
+    ): Result<Unit> {
+        val path = "businesses/${business.id}/expenses/${expense.id}"
+        return try {
+            val uid = businessRepo.requireUserId()
+            val bizRef = db.collection("businesses").document(business.id)
+            val wb = db.batch()
+            if (markAsPaid) {
+                val epayId = "epay_leg_${expense.id}"
+                val epay = auditBaseMap(business, uid, operator, deviceId)
+                epay["expenseId"] = expense.id
+                epay["expenseCategory"] = expense.category.take(80)
+                epay["partyId"] = expense.partyId.take(128)
+                epay["partyName"] = expense.partyName.take(120)
+                epay["dateMillis"] = paymentDateMillis
+                epay["amountPaise"] = expense.amountPaise
+                epay["mode"] = paymentMode.name
+                epay["account"] = PaymentAccount.fromMode(paymentMode).name
+                epay["referenceNumber"] = ""
+                epay["description"] = "Confirmed legacy expense payment (${expense.category})"
+                epay["status"] = EntryStatus.POSTED.name
+                epay["reversalReason"] = ""
+                epay["updatedByMemberId"] = operator.id
+                epay["updatedByMemberName"] = operator.name
+                wb.set(bizRef.collection("expensePayments").document(epayId), epay)
+
+                wb.update(
+                    bizRef.collection("expenses").document(expense.id),
+                    mapOf(
+                        "paymentStatus" to ExpensePaymentStatus.PAID.name,
+                        "paidAmountPaise" to expense.amountPaise,
+                        "updatedByMemberId" to operator.id,
+                        "updatedByMemberName" to operator.name,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                wb.update(
+                    bizRef.collection("expenses").document(expense.id),
+                    mapOf(
+                        "paymentStatus" to ExpensePaymentStatus.UNPAID.name,
+                        "paidAmountPaise" to 0L,
+                        "updatedByMemberId" to operator.id,
+                        "updatedByMemberName" to operator.name,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            wb.enqueueAuditAndSync(
+                business = business,
+                uid = uid,
+                operator = operator,
+                deviceId = deviceId,
+                action = "RESOLVE_LEGACY_EXPENSE",
+                entityType = "expenses",
+                entityId = expense.id,
+                tabName = "Expenses",
+                summary = "Legacy expense ${expense.category} (${Formatters.formatRupees(expense.amountPaise)}) confirmed ${if (markAsPaid) "PAID (${paymentMode.name})" else "UNPAID"}",
+                syncIdSuffix = "_leg"
+            )
+            wb.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
@@ -592,28 +1041,40 @@ class TransactionRepository(
             data["reversalReason"] = ""
             wb.set(bizRef.collection("returns").document(retId), data)
 
-            // Corresponding stock movement
             val mov = auditBaseMap(business, uid, operator, deviceId)
             mov["dateMillis"] = dateMillis
-            if (returnType == ReturnType.PURCHASE_RETURN) {
-                mov["stockType"] = StockType.RAW.name
-                mov["movementType"] = MovementType.PURCHASE_RETURN.name
-                mov["productId"] = ""
-                mov["productName"] = "Raw Mungfali"
-                mov["quantityGramsDelta"] = -maxOf(0L, quantityGrams)
-                mov["packetsDelta"] = 0L
-                mov["costPaise"] = -amountPaise
-            } else {
-                mov["stockType"] = StockType.FINISHED.name
-                mov["movementType"] = MovementType.SALES_RETURN.name
-                mov["productId"] = product?.id.orEmpty()
-                mov["productName"] = product?.name.orEmpty()
-                mov["quantityGramsDelta"] = maxOf(0L, packets) * (product?.packetWeightGrams ?: 0L)
-                mov["packetsDelta"] = maxOf(0L, packets)
-                mov["costPaise"] = amountPaise
+            when (returnType) {
+                ReturnType.PURCHASE_RETURN -> {
+                    mov["stockType"] = StockType.RAW.name
+                    mov["movementType"] = MovementType.PURCHASE_RETURN.name
+                    mov["productId"] = ""
+                    mov["productName"] = "Raw Mungfali"
+                    mov["quantityGramsDelta"] = -maxOf(0L, quantityGrams)
+                    mov["packetsDelta"] = 0L
+                    mov["costPaise"] = -amountPaise
+                }
+                ReturnType.RAW_SALE_RETURN -> {
+                    mov["stockType"] = StockType.RAW.name
+                    mov["movementType"] = MovementType.RAW_SALES_RETURN.name
+                    mov["productId"] = ""
+                    mov["productName"] = "Raw Mungfali"
+                    mov["quantityGramsDelta"] = maxOf(0L, quantityGrams)
+                    mov["packetsDelta"] = 0L
+                    mov["costPaise"] = amountPaise
+                }
+                ReturnType.SALE_RETURN -> {
+                    mov["stockType"] = StockType.FINISHED.name
+                    mov["movementType"] = MovementType.SALES_RETURN.name
+                    mov["productId"] = product?.id.orEmpty()
+                    mov["productName"] = product?.name.orEmpty()
+                    mov["quantityGramsDelta"] = maxOf(0L, packets) * (product?.packetWeightGrams ?: 0L)
+                    mov["packetsDelta"] = maxOf(0L, packets)
+                    mov["costPaise"] = amountPaise
+                }
             }
             mov["linkedRecordId"] = retId
             mov["reason"] = reason.trim().take(300)
+            mov["status"] = EntryStatus.POSTED.name
             wb.set(bizRef.collection("inventoryMovements").document("mov_rtn_$retId"), mov)
 
             val tab = if (returnType == ReturnType.PURCHASE_RETURN) "Purchase Returns" else "Sales Returns"
@@ -668,6 +1129,7 @@ class TransactionRepository(
             mov["costPaise"] = costPaise
             mov["linkedRecordId"] = ""
             mov["reason"] = reason.trim().take(300)
+            mov["status"] = EntryStatus.POSTED.name
             wb.set(bizRef.collection("inventoryMovements").document(movId), mov)
 
             wb.enqueueAuditAndSync(
@@ -704,11 +1166,12 @@ class TransactionRepository(
         return try {
             val uid = businessRepo.requireUserId()
             require(amountPaise > 0L) { "Amount must be greater than zero." }
+            val safeAccount = if (account == "BANK") "BANK" else "CASH"
             val bizRef = db.collection("businesses").document(business.id)
             val wb = db.batch()
             val data = auditBaseMap(business, uid, operator, deviceId)
             data["flowType"] = flowType.name
-            data["account"] = account
+            data["account"] = safeAccount
             data["dateMillis"] = dateMillis
             data["amountPaise"] = amountPaise
             data["notes"] = notes.trim().take(300)
@@ -721,7 +1184,7 @@ class TransactionRepository(
                 entityType = "cashFlows",
                 entityId = cfId,
                 tabName = "Activity Log",
-                summary = "${flowType.name} ($account): ${Formatters.formatRupees(amountPaise)}"
+                summary = "${flowType.name} ($safeAccount): ${Formatters.formatRupees(amountPaise)}"
             )
             wb.commit().await()
             Result.success(cfId)
@@ -734,7 +1197,9 @@ class TransactionRepository(
     }
 
     /**
-     * Owner-only auditable reversal: marks an entry REVERSED without permanently deleting history.
+     * Owner-only auditable reversal: marks an entry REVERSED without deleting history.
+     * Also reverses any linked immediate PaymentRecord (for purchases/sales) or linked ExpensePaymentRecords
+     * (for expenses) so cash/bank reconciliation remains 100% consistent after reversal.
      */
     suspend fun reverseEntry(
         business: Business,
@@ -742,7 +1207,8 @@ class TransactionRepository(
         docId: String,
         reason: String,
         operator: MemberProfile,
-        deviceId: String
+        deviceId: String,
+        linkedExpensePaymentsToReverse: List<ExpensePaymentRecord> = emptyList()
     ): Result<Unit> {
         val path = "businesses/${business.id}/$collectionName/$docId"
         return try {
@@ -752,22 +1218,62 @@ class TransactionRepository(
 
             val bizRef = db.collection("businesses").document(business.id)
             val wb = db.batch()
-            val updateMap = if (collectionName == "returns") {
-                mapOf(
+            val cleanReason = reason.trim().take(300)
+
+            val updateMap: Map<String, Any> = when (collectionName) {
+                "returns" -> mapOf(
                     "status" to EntryStatus.REVERSED.name,
-                    "reversalReason" to reason.trim().take(300),
+                    "reversalReason" to cleanReason,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            } else {
-                mapOf(
+                "cashFlows", "inventoryMovements" -> mapOf(
                     "status" to EntryStatus.REVERSED.name,
-                    "reversalReason" to reason.trim().take(300),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                else -> mapOf(
+                    "status" to EntryStatus.REVERSED.name,
+                    "reversalReason" to cleanReason,
                     "updatedByMemberId" to operator.id,
                     "updatedByMemberName" to operator.name,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             }
             wb.update(bizRef.collection(collectionName).document(docId), updateMap)
+
+            // If reversing a Purchase or Sale, check & reverse its auto-created immediate payment if still POSTED
+            if (collectionName == "purchases" || collectionName == "sales") {
+                val linkedPayId = if (collectionName == "purchases") "pay_pur_$docId" else "pay_sal_$docId"
+                val linkedSnap = bizRef.collection("payments").document(linkedPayId).get().await()
+                if (linkedSnap.exists() && linkedSnap.getString("status") == EntryStatus.POSTED.name) {
+                    wb.update(
+                        linkedSnap.reference,
+                        mapOf(
+                            "status" to EntryStatus.REVERSED.name,
+                            "reversalReason" to "Parent $collectionName reversed: $cleanReason".take(300),
+                            "updatedByMemberId" to operator.id,
+                            "updatedByMemberName" to operator.name,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+
+            // If reversing an Expense, also reverse any POSTED ExpensePaymentRecords linked to it
+            if (collectionName == "expenses") {
+                for (ep in linkedExpensePaymentsToReverse.filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED }) {
+                    wb.update(
+                        bizRef.collection("expensePayments").document(ep.id),
+                        mapOf(
+                            "status" to EntryStatus.REVERSED.name,
+                            "reversalReason" to "Parent expense reversed: $cleanReason".take(300),
+                            "updatedByMemberId" to operator.id,
+                            "updatedByMemberName" to operator.name,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+
             wb.enqueueAuditAndSync(
                 business, uid, operator, deviceId,
                 action = "REVERSE_ENTRY",
@@ -775,7 +1281,7 @@ class TransactionRepository(
                 entityId = docId,
                 tabName = "Activity Log",
                 summary = "Reversed $collectionName/$docId by ${operator.name}",
-                reason = reason.trim(),
+                reason = cleanReason,
                 syncIdSuffix = "_rev"
             )
             wb.commit().await()

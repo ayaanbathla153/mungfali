@@ -137,6 +137,7 @@ class BusinessRepository(
     fun observeSales(businessId: String) = observeCollection(businessId, "sales", SaleRecord::class.java)
     fun observePayments(businessId: String) = observeCollection(businessId, "payments", PaymentRecord::class.java)
     fun observeExpenses(businessId: String) = observeCollection(businessId, "expenses", ExpenseRecord::class.java)
+    fun observeExpensePayments(businessId: String) = observeCollection(businessId, "expensePayments", ExpensePaymentRecord::class.java)
     fun observeInventoryMovements(businessId: String) = observeCollection(businessId, "inventoryMovements", InventoryMovementRecord::class.java)
     fun observeReturns(businessId: String) = observeCollection(businessId, "returns", ReturnRecord::class.java)
     fun observeCashFlows(businessId: String) = observeCollection(businessId, "cashFlows", CashFlowRecord::class.java)
@@ -436,8 +437,8 @@ class BusinessRepository(
             val subCollections = listOf(
                 "members", "devices", "suppliers", "retailers", "products",
                 "purchases", "packingBatches", "sales", "payments", "expenses",
-                "inventoryMovements", "returns", "cashFlows", "seasons",
-                "seasonReports", "auditLogs", "syncQueue"
+                "expensePayments", "inventoryMovements", "returns", "cashFlows",
+                "seasons", "seasonReports", "auditLogs", "syncQueue"
             )
             for (col in subCollections) {
                 val snap = bizRef.collection(col).whereArrayContains("memberUids", uid).get().await()

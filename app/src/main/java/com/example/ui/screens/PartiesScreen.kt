@@ -87,8 +87,8 @@ fun PartiesScreen(
             onPrimaryAction = { onQuickPurchaseForSupplier(openSupplier.supplier.id) },
             onPaymentAction = { onQuickPaymentForParty(PaymentDirection.SUPPLIER_PAYMENT, openSupplier.supplier.id) },
             onEditParty = { showPartyEditor = true to openSupplier.supplier },
-            onRecordReturn = { prod, grams, pkts, amt, reason ->
-                onRecordReturn(ReturnType.PURCHASE_RETURN, openSupplier.supplier, prod, grams, pkts, amt, reason)
+            onRecordReturn = { retType, prod, grams, pkts, amt, reason ->
+                onRecordReturn(retType, openSupplier.supplier, prod, grams, pkts, amt, reason)
             },
             onBack = { openSupplierId = null }
         )
@@ -96,7 +96,7 @@ fun PartiesScreen(
         PartyLedgerDetailScreen(
             isSupplier = false,
             party = openRetailer.retailer,
-            totalTransactionsLabel = "${openRetailer.saleCount} bills • ${openRetailer.totalPacketsSold} pkts",
+            totalTransactionsLabel = "${openRetailer.saleCount} bills • ${openRetailer.totalPacketsSold} pkts • ${Formatters.formatWeight(openRetailer.totalWeightSoldGrams)}",
             totalValuePaise = openRetailer.totalSalesValuePaise,
             totalSettledPaise = openRetailer.totalReceivedPaise,
             pendingBalancePaise = openRetailer.currentReceivablePaise,
@@ -106,8 +106,8 @@ fun PartiesScreen(
             onPrimaryAction = { onQuickSaleForRetailer(openRetailer.retailer.id) },
             onPaymentAction = { onQuickPaymentForParty(PaymentDirection.RETAILER_RECEIPT, openRetailer.retailer.id) },
             onEditParty = { showPartyEditor = false to openRetailer.retailer },
-            onRecordReturn = { prod, grams, pkts, amt, reason ->
-                onRecordReturn(ReturnType.SALE_RETURN, openRetailer.retailer, prod, grams, pkts, amt, reason)
+            onRecordReturn = { retType, prod, grams, pkts, amt, reason ->
+                onRecordReturn(retType, openRetailer.retailer, prod, grams, pkts, amt, reason)
             },
             onBack = { openRetailerId = null }
         )
@@ -325,7 +325,7 @@ private fun PartyLedgerDetailScreen(
     onPrimaryAction: () -> Unit,
     onPaymentAction: () -> Unit,
     onEditParty: () -> Unit,
-    onRecordReturn: (ProductRecord?, Long, Long, Long, String) -> Unit,
+    onRecordReturn: (ReturnType, ProductRecord?, Long, Long, Long, String) -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -441,9 +441,9 @@ private fun PartyLedgerDetailScreen(
             partyName = party.name,
             products = products,
             onDismiss = { showReturnDialog = false },
-            onSave = { prod, grams, pkts, amt, reason ->
+            onSave = { retType, prod, grams, pkts, amt, reason ->
                 showReturnDialog = false
-                onRecordReturn(prod, grams, pkts, amt, reason)
+                onRecordReturn(retType, prod, grams, pkts, amt, reason)
             }
         )
     }
@@ -497,8 +497,9 @@ private fun ReturnEntryDialog(
     partyName: String,
     products: List<ProductRecord>,
     onDismiss: () -> Unit,
-    onSave: (ProductRecord?, Long, Long, Long, String) -> Unit
+    onSave: (ReturnType, ProductRecord?, Long, Long, Long, String) -> Unit
 ) {
+    var isRawSaleReturn by remember { mutableStateOf(false) }
     var selectedProdId by remember { mutableStateOf(products.firstOrNull()?.id ?: "") }
     var qtyKgText by remember { mutableStateOf("") }
     var packetsText by remember { mutableStateOf("") }
@@ -510,7 +511,23 @@ private fun ReturnEntryDialog(
         title = { Text(if (isPurchaseReturn) "Purchase Return — $partyName" else "Sale Return — $partyName") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!isPurchaseReturn && products.isNotEmpty()) {
+                if (!isPurchaseReturn) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !isRawSaleReturn,
+                            onClick = { isRawSaleReturn = false },
+                            label = { Text("Packed Packets") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = isRawSaleReturn,
+                            onClick = { isRawSaleReturn = true },
+                            label = { Text("Raw Mungfali") },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                if (!isPurchaseReturn && !isRawSaleReturn && products.isNotEmpty()) {
                     FlowRowProducts(products = products.filter { it.active }, selectedId = selectedProdId, onSelect = { selectedProdId = it.id })
                     NumericTextField(value = packetsText, onValueChange = { packetsText = it }, label = "Packets Returned", allowDecimal = false, modifier = Modifier.fillMaxWidth())
                 } else {
@@ -524,10 +541,19 @@ private fun ReturnEntryDialog(
             val amt = Formatters.parseRupeesToPaise(amountText) ?: 0L
             Button(
                 onClick = {
-                    val prod = if (isPurchaseReturn) null else products.firstOrNull { it.id == selectedProdId }
-                    val pkts = if (isPurchaseReturn) 0L else (packetsText.toLongOrNull() ?: 0L)
-                    val grams = if (isPurchaseReturn) (Formatters.parseWeightToGrams(qtyKgText, WeightUnit.KG) ?: 0L) else pkts * (prod?.packetWeightGrams ?: 0L)
-                    onSave(prod, grams, pkts, amt, reason.trim())
+                    val retType = when {
+                        isPurchaseReturn -> ReturnType.PURCHASE_RETURN
+                        isRawSaleReturn -> ReturnType.RAW_SALE_RETURN
+                        else -> ReturnType.SALE_RETURN
+                    }
+                    val prod = if (retType == ReturnType.SALE_RETURN) products.firstOrNull { it.id == selectedProdId } else null
+                    val pkts = if (retType == ReturnType.SALE_RETURN) (packetsText.toLongOrNull() ?: 0L) else 0L
+                    val grams = if (retType == ReturnType.SALE_RETURN) {
+                        pkts * (prod?.packetWeightGrams ?: 0L)
+                    } else {
+                        Formatters.parseWeightToGrams(qtyKgText, WeightUnit.KG) ?: 0L
+                    }
+                    onSave(retType, prod, grams, pkts, amt, reason.trim())
                 },
                 enabled = amt > 0L && reason.isNotBlank()
             ) { Text("Record Return") }

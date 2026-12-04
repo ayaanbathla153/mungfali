@@ -278,4 +278,222 @@ describe("Mungfali Khata Firestore Security Rules", () => {
       })
     );
   });
+
+  it("allows expensePayments CRUD/reversal rules, expense paymentStatus updates, RAW sales, and multi-variant packing batches", async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore(DATABASE_ID);
+      await db.collection("businesses").doc("biz_1").set(
+        makeBusinessDoc("owner_1", ["owner_1", "op_2"], ["owner_1"])
+      );
+    });
+
+    const ownerDb = testEnv.authenticatedContext("owner_1").firestore(DATABASE_ID);
+    const opDb = testEnv.authenticatedContext("op_2").firestore(DATABASE_ID);
+    const outsiderDb = testEnv.authenticatedContext("outsider_9").firestore(DATABASE_ID);
+
+    // 1. Operator creates an UNPAID expense and then records a partial ExpensePayment + updates paymentStatus
+    const expRef = opDb.collection("businesses").doc("biz_1").collection("expenses").doc("exp_1");
+    await assertSucceeds(
+      expRef.set({
+        businessId: "biz_1",
+        memberUids: ["owner_1", "op_2"],
+        dateMillis: Date.now(),
+        category: "Shop Rent",
+        costBucket: "OPERATING",
+        amountPaise: 500000,
+        mode: "CASH",
+        paymentStatus: "UNPAID",
+        paidAmountPaise: 0,
+        description: "October rent",
+        partyId: "",
+        partyName: "Landlord",
+        linkedRecordId: "",
+        includedInBatchCost: false,
+        status: "POSTED",
+        reversalReason: "",
+        createdByUid: "op_2",
+        createdByMemberId: "mem_op",
+        createdByMemberName: "Staff",
+        updatedByMemberId: "mem_op",
+        updatedByMemberName: "Staff",
+        deviceId: "dev_2",
+        createdAt: nowTs(),
+        updatedAt: nowTs(),
+      })
+    );
+
+    const epRef = opDb.collection("businesses").doc("biz_1").collection("expensePayments").doc("ep_1");
+    await assertSucceeds(
+      epRef.set({
+        businessId: "biz_1",
+        memberUids: ["owner_1", "op_2"],
+        expenseId: "exp_1",
+        expenseCategory: "Shop Rent",
+        partyId: "",
+        partyName: "Landlord",
+        dateMillis: Date.now(),
+        amountPaise: 200000,
+        mode: "UPI",
+        account: "BANK",
+        referenceNumber: "UPI1234",
+        description: "Part 1",
+        status: "POSTED",
+        reversalReason: "",
+        createdByUid: "op_2",
+        createdByMemberId: "mem_op",
+        createdByMemberName: "Staff",
+        updatedByMemberId: "mem_op",
+        updatedByMemberName: "Staff",
+        deviceId: "dev_2",
+        createdAt: nowTs(),
+        updatedAt: nowTs(),
+      })
+    );
+
+    await assertSucceeds(
+      expRef.update({
+        paymentStatus: "PARTIALLY_PAID",
+        paidAmountPaise: 200000,
+        updatedByMemberId: "mem_op",
+        updatedByMemberName: "Staff",
+        updatedAt: nowTs(),
+      })
+    );
+
+    // Outsider cannot read expensePayments; nobody can delete; only admin can reverse
+    await assertFails(
+      outsiderDb.collection("businesses").doc("biz_1").collection("expensePayments").doc("ep_1").get()
+    );
+    await assertFails(
+      ownerDb.collection("businesses").doc("biz_1").collection("expensePayments").doc("ep_1").delete()
+    );
+    await assertFails(
+      epRef.update({
+        status: "REVERSED",
+        reversalReason: "Mistake",
+        updatedByMemberId: "mem_op",
+        updatedByMemberName: "Staff",
+        updatedAt: nowTs(),
+      })
+    );
+    await assertSucceeds(
+      ownerDb.collection("businesses").doc("biz_1").collection("expensePayments").doc("ep_1").update({
+        status: "REVERSED",
+        reversalReason: "Reversed parent expense",
+        updatedByMemberId: "mem_owner",
+        updatedByMemberName: "Ramesh Ji",
+        updatedAt: nowTs(),
+      })
+    );
+
+    // 2. Direct Raw Mungfali Sale (saleType: "RAW", empty items list, rawQuantityGrams > 0)
+    await assertSucceeds(
+      opDb.collection("businesses").doc("biz_1").collection("sales").doc("sal_raw_1").set({
+        businessId: "biz_1",
+        memberUids: ["owner_1", "op_2"],
+        invoiceNumber: "INV-2026-0001",
+        saleType: "RAW",
+        retailerId: "ret_1",
+        retailerName: "Trader Ji",
+        dateMillis: Date.now(),
+        items: [],
+        rawQuantityGrams: 100000,
+        rawRateBasis: "PER_KG",
+        rawRateInputPaise: 12000,
+        rawRatePerKgPaise: 12000,
+        totalPackets: 0,
+        totalWeightGrams: 100000,
+        grossAmountPaise: 1200000,
+        discountPaise: 0,
+        deliveryChargePaise: 0,
+        netSaleAmountPaise: 1200000,
+        taxPaise: 0,
+        grandTotalPaise: 1200000,
+        receivedNowPaise: 500000,
+        paymentMode: "CASH",
+        cogsPaise: 1000000,
+        negativeStockOverride: false,
+        notes: "Loose raw sale",
+        status: "POSTED",
+        reversalReason: "",
+        createdByUid: "op_2",
+        createdByMemberId: "mem_op",
+        createdByMemberName: "Staff",
+        updatedByMemberId: "mem_op",
+        updatedByMemberName: "Staff",
+        deviceId: "dev_2",
+        createdAt: nowTs(),
+        updatedAt: nowTs(),
+      })
+    );
+
+    // 3. Smart Multi-Variant Packing Batch
+    await assertSucceeds(
+      opDb.collection("businesses").doc("biz_1").collection("packingBatches").doc("pck_multi_1").set({
+        businessId: "biz_1",
+        memberUids: ["owner_1", "op_2"],
+        batchCode: "PK-2026-001",
+        dateMillis: Date.now(),
+        rawLotPurchaseId: "",
+        rawConsumedGrams: 105000,
+        productId: "MULTI",
+        productName: "500g + 1kg",
+        packetWeightGrams: 0,
+        packetsProduced: 150,
+        finishedNetGrams: 100000,
+        wastageGrams: 5000,
+        rawMaterialCostPaise: 1050000,
+        packagingCostPaise: 35000,
+        labourCostPaise: 100000,
+        otherPackingCostPaise: 0,
+        totalBatchCostPaise: 1185000,
+        costPerPacketPaise: 7900,
+        variants: [
+          {
+            productId: "p1",
+            productName: "Mungfali 500g",
+            packetWeightGrams: 500,
+            packetsProduced: 100,
+            defectivePackets: 2,
+            expectedRawGrams: 50000,
+            packagingCostPaise: 20000,
+            allocatedRawCostPaise: 525000,
+            allocatedTotalCostPaise: 595000,
+            costPerPacketPaise: 5950,
+          },
+        ],
+        expectedRawGrams: 100000,
+        extraRawUsageGrams: 5000,
+        recoverableUnusedRawGrams: 15000,
+        spillageLossGrams: 5000,
+        otherLossGrams: 0,
+        defectivePacketsTotal: 2,
+        varianceGrams: 0,
+        varianceReason: "",
+        editedFromBatchId: "",
+        notes: "",
+        status: "POSTED",
+        reversalReason: "",
+        createdByUid: "op_2",
+        createdByMemberId: "mem_op",
+        createdByMemberName: "Staff",
+        updatedByMemberId: "mem_op",
+        updatedByMemberName: "Staff",
+        deviceId: "dev_2",
+        createdAt: nowTs(),
+        updatedAt: nowTs(),
+      })
+    );
+
+    // 4. Business update with openingBalancesAsOfMillis
+    await assertSucceeds(
+      ownerDb.collection("businesses").doc("biz_1").update({
+        openingCashPaise: 1000000,
+        openingBankPaise: 2500000,
+        openingBalancesAsOfMillis: Date.now(),
+        updatedAt: nowTs(),
+      })
+    );
+  });
 });
+

@@ -34,6 +34,7 @@ data class BusinessWorkspaceData(
     val sales: List<SaleRecord> = emptyList(),
     val payments: List<PaymentRecord> = emptyList(),
     val expenses: List<ExpenseRecord> = emptyList(),
+    val expensePayments: List<ExpensePaymentRecord> = emptyList(),
     val movements: List<InventoryMovementRecord> = emptyList(),
     val returns: List<ReturnRecord> = emptyList(),
     val cashFlows: List<CashFlowRecord> = emptyList(),
@@ -211,9 +212,10 @@ class BusinessViewModel(
                 businessRepo.observeSeasonReports(bid).safeCatch("reports", emptyList()),
                 businessRepo.observeAuditLogs(bid).safeCatch("audit", emptyList()),
                 businessRepo.observeSyncQueue(bid).safeCatch("syncQueue", emptyList()),
-                businessRepo.observeBusinessSyncMeta(bid).safeCatch("syncMeta", SyncSnapshotMeta())
-            ) { reports, logs, queue, meta ->
-                Group4(reports, logs, queue, meta)
+                businessRepo.observeBusinessSyncMeta(bid).safeCatch("syncMeta", SyncSnapshotMeta()),
+                businessRepo.observeExpensePayments(bid).safeCatch("expensePayments", emptyList())
+            ) { reports, logs, queue, meta, expPayments ->
+                Group4(reports, logs, queue, meta, expPayments)
             }
             combine(group1, group2, group3, group4) { g1, g2, g3, g4 ->
                 BusinessWorkspaceData(
@@ -230,6 +232,7 @@ class BusinessViewModel(
                     sales = g2.sales.sortedByDescending { it.dateMillis },
                     payments = g2.payments.sortedByDescending { it.dateMillis },
                     expenses = g3.expenses.sortedByDescending { it.dateMillis },
+                    expensePayments = g4.expensePayments.sortedByDescending { it.dateMillis },
                     movements = g3.movements.sortedByDescending { it.dateMillis },
                     returns = g3.returns.sortedByDescending { it.dateMillis },
                     cashFlows = g3.cashFlows.sortedByDescending { it.dateMillis },
@@ -262,7 +265,7 @@ class BusinessViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), StringsCatalog.English)
 
     val homeMetrics: StateFlow<HomeDashboardMetrics> = workspace.map { ws ->
-        val biz = ws.business ?: return@map HomeDashboardMetrics(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        val biz = ws.business ?: return@map emptyHomeMetrics()
         AccountingEngine.computeHomeDashboard(
             business = biz,
             suppliers = ws.suppliers,
@@ -274,9 +277,26 @@ class BusinessViewModel(
             payments = ws.payments,
             expenses = ws.expenses,
             returns = ws.returns,
-            movements = ws.movements
+            movements = ws.movements,
+            expensePayments = ws.expensePayments,
+            cashFlows = ws.cashFlows
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), HomeDashboardMetrics(0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyHomeMetrics())
+
+    val cashBankEstimate: StateFlow<CashBankEstimate> = workspace.map { ws ->
+        val biz = ws.business ?: return@map emptyCashBankEstimate()
+        AccountingEngine.computeCashBankEstimate(
+            business = biz,
+            payments = ws.payments,
+            expenses = ws.expenses,
+            cashFlows = ws.cashFlows,
+            expensePayments = ws.expensePayments
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyCashBankEstimate())
+
+    val expenseSummaries: StateFlow<List<ExpensePaymentSummary>> = workspace.map { ws ->
+        AccountingEngine.computeExpenseSummaries(ws.expenses, ws.expensePayments)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val supplierSummaries: StateFlow<List<SupplierSummary>> = workspace.map { ws ->
         ws.suppliers.map { AccountingEngine.computeSupplierSummary(it, ws.purchases, ws.payments, ws.returns) }
@@ -287,16 +307,18 @@ class BusinessViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val rawStockSummary: StateFlow<RawStockSummary> = workspace.map { ws ->
-        val biz = ws.business ?: return@map RawStockSummary(0, 0, 0, 0, 0, 0, 0, 0)
-        AccountingEngine.computeRawStockSummary(biz, ws.purchases, ws.packingBatches, ws.returns, ws.movements)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), RawStockSummary(0, 0, 0, 0, 0, 0, 0, 0))
+        val biz = ws.business ?: return@map emptyRawStockSummary()
+        AccountingEngine.computeRawStockSummary(biz, ws.purchases, ws.packingBatches, ws.returns, ws.movements, Long.MAX_VALUE, ws.sales)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyRawStockSummary())
 
     val finishedStockList: StateFlow<List<FinishedProductStock>> = workspace.map { ws ->
-        AccountingEngine.computeFinishedStockList(ws.products, ws.packingBatches, ws.sales, ws.returns, ws.movements)
+        val method = CostingMethod.fromRaw(ws.business?.costingMethod)
+        AccountingEngine.computeFinishedStockList(ws.products, ws.packingBatches, ws.sales, ws.returns, ws.movements, Long.MAX_VALUE, method)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val recentActivity: StateFlow<List<RecentActivityItem>> = workspace.map { ws ->
         val list = mutableListOf<RecentActivityItem>()
+        val expSummaryMap = AccountingEngine.computeExpenseSummaries(ws.expenses, ws.expensePayments).associateBy { it.expense.id }
         ws.purchases.forEach {
             list.add(
                 RecentActivityItem(
@@ -313,12 +335,17 @@ class BusinessViewModel(
             )
         }
         ws.sales.forEach {
+            val isRaw = SaleType.fromRaw(it.saleType) == SaleType.RAW
             list.add(
                 RecentActivityItem(
                     id = it.id,
                     type = "SALE",
                     title = it.retailerName,
-                    subtitle = "${it.invoiceNumber} • ${it.totalPackets} pkts (${Formatters.formatWeight(it.totalWeightGrams)})",
+                    subtitle = if (isRaw) {
+                        "${it.invoiceNumber} • RAW ${Formatters.formatWeight(it.rawQuantityGrams)} @ ${Formatters.formatRupees(it.rawRatePerKgPaise)}/kg"
+                    } else {
+                        "${it.invoiceNumber} • ${it.totalPackets} pkts (${Formatters.formatWeight(it.totalWeightGrams)})"
+                    },
                     amountDisplay = Formatters.formatRupees(it.grandTotalPaise),
                     dateMillis = it.dateMillis,
                     operatorName = it.createdByMemberName,
@@ -328,12 +355,14 @@ class BusinessViewModel(
             )
         }
         ws.packingBatches.forEach {
+            val variantCount = it.effectiveVariants().size
+            val variantInfo = if (variantCount > 1) "$variantCount sizes • " else ""
             list.add(
                 RecentActivityItem(
                     id = it.id,
                     type = "PACKING",
                     title = it.productName,
-                    subtitle = "${Formatters.formatWeight(it.rawConsumedGrams)} → ${it.packetsProduced} pkts",
+                    subtitle = "${variantInfo}${Formatters.formatWeight(it.rawConsumedGrams)} → ${it.packetsProduced} pkts",
                     amountDisplay = "${it.packetsProduced} pkts",
                     dateMillis = it.dateMillis,
                     operatorName = it.createdByMemberName,
@@ -359,12 +388,20 @@ class BusinessViewModel(
             )
         }
         ws.expenses.forEach {
+            val sum = expSummaryMap[it.id]
+            val badge = when (sum?.resolvedStatus) {
+                ExpensePaymentStatus.PAID -> "PAID"
+                ExpensePaymentStatus.PARTIALLY_PAID -> "PARTIAL (${Formatters.formatRupees(sum.paidAmountPaise)} paid)"
+                ExpensePaymentStatus.UNPAID -> "UNPAID"
+                ExpensePaymentStatus.LEGACY_REVIEW -> "LEGACY REVIEW"
+                null -> it.paymentStatus.ifBlank { "POSTED" }
+            }
             list.add(
                 RecentActivityItem(
                     id = it.id,
                     type = "EXPENSE",
                     title = it.category,
-                    subtitle = it.description.ifBlank { it.mode.replace('_', ' ') },
+                    subtitle = "$badge • ${it.description.ifBlank { it.mode.replace('_', ' ') }}",
                     amountDisplay = Formatters.formatRupees(it.amountPaise),
                     dateMillis = it.dateMillis,
                     operatorName = it.createdByMemberName,
@@ -411,7 +448,8 @@ class BusinessViewModel(
             movements = ws.movements,
             cashFlows = ws.cashFlows,
             startDateMillis = start,
-            endDateMillis = end
+            endDateMillis = end,
+            expensePayments = ws.expensePayments
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
 
@@ -646,19 +684,58 @@ class BusinessViewModel(
         notes: String,
         onSaved: () -> Unit
     ) {
+        saveSmartPacking(
+            dateMillis = dateMillis,
+            rawLotPurchaseId = rawLotPurchaseId,
+            calc = calc,
+            varianceReason = "",
+            notes = notes,
+            editedFromBatchId = "",
+            onSaved = onSaved
+        )
+    }
+
+    fun saveSmartPacking(
+        dateMillis: Long,
+        rawLotPurchaseId: String,
+        calc: PackingCalcResult,
+        varianceReason: String,
+        notes: String,
+        editedFromBatchId: String = "",
+        onSaved: () -> Unit
+    ) {
         val biz = workspace.value.business ?: return
         val op = activeOperator.value ?: return
+        val closedSeason = isDateInClosedSeason(dateMillis)
+        if (closedSeason != null && !isCurrentOperatorOwner()) {
+            _statusBanner.value = "Season '${closedSeason.name}' is closed. Owner permission required."
+            return
+        }
         if (_isBusy.value) return
         viewModelScope.launch {
             _isBusy.value = true
             try {
                 val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
                 val batchCode = Formatters.generateBatchCode(dateMillis, workspace.value.packingBatches.size)
-                val res = txRepo.recordPackingBatch(
-                    biz, product, dateMillis, batchCode, rawLotPurchaseId, packetsProduced, calc, notes, op, devId
+                val res = txRepo.recordSmartPackingBatch(
+                    business = biz,
+                    dateMillis = dateMillis,
+                    batchCode = batchCode,
+                    rawLotPurchaseId = rawLotPurchaseId,
+                    calc = calc,
+                    varianceReason = varianceReason,
+                    notes = notes,
+                    editedFromBatchId = editedFromBatchId,
+                    operator = op,
+                    deviceId = devId
                 )
+                val totalPkts = calc.variants.sumOf { it.packetsProduced }
                 res.onSuccess {
-                    _statusBanner.value = "Packing saved ($packetsProduced x ${product.name})"
+                    _statusBanner.value = if (editedFromBatchId.isNotBlank()) {
+                        "Packing batch updated ($totalPkts pkts)"
+                    } else {
+                        "Packing saved ($totalPkts pkts across ${calc.variants.size} size(s))"
+                    }
                     triggerBackgroundSheetsSync()
                     onSaved()
                 }.onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to save packing" }
@@ -710,6 +787,49 @@ class BusinessViewModel(
         }
     }
 
+    fun saveRawSale(
+        retailer: PartyRecord,
+        dateMillis: Long,
+        rawRateBasis: RateBasis,
+        rawRateInputPaise: Long,
+        calc: SaleCalcResult,
+        paymentMode: PaymentMode,
+        negativeStockOverride: Boolean,
+        notes: String,
+        onSaved: (String) -> Unit
+    ) {
+        val ws = workspace.value
+        val biz = ws.business ?: return
+        val op = activeOperator.value ?: return
+        val closedSeason = isDateInClosedSeason(dateMillis)
+        if (closedSeason != null && !isCurrentOperatorOwner()) {
+            _statusBanner.value = "Season '${closedSeason.name}' is closed. Owner permission required."
+            return
+        }
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
+                val invNo = Formatters.generateInvoiceNumber(dateMillis, ws.sales.size)
+                val rawCogs = AccountingEngine.estimateRawSaleCogs(
+                    biz, ws.purchases, ws.packingBatches, ws.sales, ws.returns, ws.movements, calc.rawQuantityGrams
+                )
+                val res = txRepo.recordRawSale(
+                    biz, retailer, invNo, dateMillis, rawRateBasis, rawRateInputPaise,
+                    calc, rawCogs, paymentMode, negativeStockOverride, notes, op, devId
+                )
+                res.onSuccess { saleId ->
+                    _statusBanner.value = "Raw Sale $invNo saved (${Formatters.formatRupees(calc.grandTotalPaise)})"
+                    triggerBackgroundSheetsSync()
+                    onSaved(saleId)
+                }.onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to save raw sale" }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
     fun savePayment(
         direction: PaymentDirection,
         party: PartyRecord,
@@ -755,6 +875,9 @@ class BusinessViewModel(
         partyName: String,
         linkedRecordId: String,
         includedInBatchCost: Boolean,
+        paidNowPaise: Long = amountPaise,
+        paymentDateMillis: Long = dateMillis,
+        paymentReference: String = "",
         onSaved: () -> Unit
     ) {
         val biz = workspace.value.business ?: return
@@ -765,17 +888,74 @@ class BusinessViewModel(
             try {
                 val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
                 val res = txRepo.recordExpense(
-                    biz, dateMillis, category, costBucket, amountPaise, mode,
-                    description, partyId, partyName, linkedRecordId, includedInBatchCost, op, devId
+                    business = biz,
+                    dateMillis = dateMillis,
+                    category = category,
+                    costBucket = costBucket,
+                    amountPaise = amountPaise,
+                    mode = mode,
+                    description = description,
+                    partyId = partyId,
+                    partyName = partyName,
+                    linkedRecordId = linkedRecordId,
+                    includedInBatchCost = includedInBatchCost,
+                    operator = op,
+                    deviceId = devId,
+                    paidNowPaise = paidNowPaise,
+                    paymentDateMillis = paymentDateMillis,
+                    paymentReference = paymentReference
                 )
                 res.onSuccess {
-                    _statusBanner.value = "Expense saved (${Formatters.formatRupees(amountPaise)})"
+                    val statusMsg = when {
+                        paidNowPaise <= 0L -> "Unpaid bill saved"
+                        paidNowPaise < amountPaise -> "Partial payment (${Formatters.formatRupees(paidNowPaise)}) saved"
+                        else -> "Paid expense saved"
+                    }
+                    _statusBanner.value = "$statusMsg (${Formatters.formatRupees(amountPaise)})"
                     triggerBackgroundSheetsSync()
                     onSaved()
                 }.onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to save expense" }
             } finally {
                 _isBusy.value = false
             }
+        }
+    }
+
+    fun payExpense(
+        expense: ExpenseRecord,
+        existingPaidPaise: Long,
+        amountPaise: Long,
+        paymentDateMillis: Long,
+        mode: PaymentMode,
+        referenceNumber: String,
+        description: String,
+        onSaved: () -> Unit = {}
+    ) {
+        val biz = workspace.value.business ?: return
+        val op = activeOperator.value ?: return
+        runAction("Expense payment recorded (${Formatters.formatRupees(amountPaise)})") {
+            val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
+            txRepo.recordExpensePayment(
+                biz, expense, existingPaidPaise, amountPaise, paymentDateMillis,
+                mode, referenceNumber, description, op, devId
+            ).also { if (it.isSuccess) onSaved() }
+        }
+    }
+
+    fun resolveLegacyExpense(
+        expense: ExpenseRecord,
+        markAsPaid: Boolean,
+        paymentMode: PaymentMode,
+        paymentDateMillis: Long = expense.dateMillis,
+        onResolved: () -> Unit = {}
+    ) {
+        val biz = workspace.value.business ?: return
+        val op = activeOperator.value ?: return
+        val msg = if (markAsPaid) "Legacy expense confirmed as PAID" else "Legacy expense marked UNPAID"
+        runAction(msg) {
+            val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
+            txRepo.resolveLegacyExpense(biz, expense, markAsPaid, paymentMode, paymentDateMillis, op, devId)
+                .also { if (it.isSuccess) onResolved() }
         }
     }
 
@@ -829,11 +1009,15 @@ class BusinessViewModel(
     }
 
     fun reverseEntry(collectionName: String, docId: String, reason: String, onReversed: () -> Unit = {}) {
-        val biz = workspace.value.business ?: return
+        val ws = workspace.value
+        val biz = ws.business ?: return
         val op = activeOperator.value ?: return
+        val linkedExpPayments = if (collectionName == "expenses") {
+            ws.expensePayments.filter { it.expenseId == docId }
+        } else emptyList()
         runAction("Entry reversed with audit trail") {
             val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
-            txRepo.reverseEntry(biz, collectionName, docId, reason, op, devId)
+            txRepo.reverseEntry(biz, collectionName, docId, reason, op, devId, linkedExpPayments)
                 .also { if (it.isSuccess) onReversed() }
         }
     }
@@ -927,7 +1111,49 @@ class BusinessViewModel(
         val reports: List<SeasonReportSnapshot>,
         val logs: List<AuditLogRecord>,
         val queue: List<SyncQueueEvent>,
-        val meta: SyncSnapshotMeta
+        val meta: SyncSnapshotMeta,
+        val expensePayments: List<ExpensePaymentRecord>
+    )
+
+    private fun emptyHomeMetrics() = HomeDashboardMetrics(
+        todaySalesPaise = 0L,
+        todayRawSalesPaise = 0L,
+        todayPackedSalesPaise = 0L,
+        todayPurchasesPaise = 0L,
+        totalReceivableFromRetailersPaise = 0L,
+        totalPayableToSuppliersPaise = 0L,
+        totalUnpaidExpensesPaise = 0L,
+        cashBalancePaise = 0L,
+        bankBalancePaise = 0L,
+        availableRawGrams = 0L,
+        availableFinishedPackets = 0L,
+        availableFinishedGrams = 0L,
+        todayProfitEstimatePaise = 0L,
+        todayCogsPaise = 0L,
+        todayExpensesPaise = 0L,
+        legacyUnreviewedExpenseCount = 0
+    )
+
+    private fun emptyCashBankEstimate() = CashBankEstimate(
+        cashBalancePaise = 0L,
+        bankBalancePaise = 0L,
+        cashReceivedPaise = 0L,
+        cashPaidPaise = 0L,
+        bankReceivedPaise = 0L,
+        bankPaidPaise = 0L,
+        ownerCapitalInPaise = 0L,
+        ownerWithdrawalsPaise = 0L
+    )
+
+    private fun emptyRawStockSummary() = RawStockSummary(
+        openingGrams = 0L,
+        purchasedGrams = 0L,
+        consumedInPackingGrams = 0L,
+        purchaseReturnsGrams = 0L,
+        adjustmentsGrams = 0L,
+        availableGrams = 0L,
+        valuationPaise = 0L,
+        avgCostPerKgPaise = 0L
     )
 
     companion object {

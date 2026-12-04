@@ -1,5 +1,6 @@
 package com.example
 
+import android.app.Activity
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -13,8 +14,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -34,6 +37,7 @@ import com.example.viewmodel.BusinessViewModel
 import com.example.viewmodel.RecentActivityItem
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.launch
 
 private enum class MainTab(val tag: String, val icon: ImageVector) {
     HOME("nav_home", Icons.Default.Home),
@@ -46,7 +50,7 @@ private enum class MainTab(val tag: String, val icon: ImageVector) {
 private sealed interface ActiveOverlay {
     data object None : ActiveOverlay
     data class Purchase(val supplierId: String? = null, val repeatFrom: PurchaseRecord? = null) : ActiveOverlay
-    data object Packing : ActiveOverlay
+    data class Packing(val editingBatch: PackingBatchRecord? = null) : ActiveOverlay
     data class Sale(val retailerId: String? = null, val repeatFrom: SaleRecord? = null) : ActiveOverlay
     data class Payment(val direction: PaymentDirection = PaymentDirection.RETAILER_RECEIPT, val partyId: String? = null) : ActiveOverlay
     data object Expense : ActiveOverlay
@@ -58,30 +62,61 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            MungfaliKhataTheme {
-                MungfaliKhataApp()
-            }
+            MungfaliKhataApp()
         }
     }
 }
 
 @Composable
 private fun MungfaliKhataApp() {
-    val auth = remember { Firebase.auth }
-    val user by remember { auth.authStateFlow() }.collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val context = LocalContext.current
+    val appContext = context.applicationContext
+    val scope = rememberCoroutineScope()
+    val prefsStore = remember(appContext) { DevicePrefsStore(appContext) }
+    val localPrefs by prefsStore.prefsFlow.collectAsStateWithLifecycle(initialValue = DeviceLocalPrefs())
+    val themeMode = localPrefs.themeMode
+    val isDarkTheme = themeMode == AppThemeMode.DARK
 
-    if (user == null) {
-        AuthScreen(onAuthSuccess = { /* authStateFlow updates automatically */ })
-    } else {
-        val uid = user!!.uid
-        key(uid) {
-            AuthenticatedWorkspace(userId = uid)
+    // Sync system status & navigation bar icon contrast with active Light/Dark theme
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window
+            if (window != null) {
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !isDarkTheme
+                controller.isAppearanceLightNavigationBars = !isDarkTheme
+            }
+        }
+    }
+
+    MungfaliKhataTheme(darkTheme = isDarkTheme) {
+        val auth = remember { Firebase.auth }
+        val user by remember { auth.authStateFlow() }.collectAsStateWithLifecycle(initialValue = auth.currentUser)
+
+        if (user == null) {
+            AuthScreen(onAuthSuccess = { /* authStateFlow updates automatically */ })
+        } else {
+            val uid = user!!.uid
+            key(uid) {
+                AuthenticatedWorkspace(
+                    userId = uid,
+                    themeMode = themeMode,
+                    onChangeThemeMode = { selected ->
+                        scope.launch { prefsStore.setThemeMode(selected) }
+                    }
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun AuthenticatedWorkspace(userId: String) {
+private fun AuthenticatedWorkspace(
+    userId: String,
+    themeMode: AppThemeMode,
+    onChangeThemeMode: (AppThemeMode) -> Unit
+) {
     val context = LocalContext.current
     val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
@@ -104,6 +139,8 @@ private fun AuthenticatedWorkspace(userId: String) {
     val activeOperator by viewModel.activeOperator.collectAsStateWithLifecycle()
     val strings by viewModel.strings.collectAsStateWithLifecycle()
     val homeMetrics by viewModel.homeMetrics.collectAsStateWithLifecycle()
+    val cashBankEstimate by viewModel.cashBankEstimate.collectAsStateWithLifecycle()
+    val expenseSummaries by viewModel.expenseSummaries.collectAsStateWithLifecycle()
     val supplierSummaries by viewModel.supplierSummaries.collectAsStateWithLifecycle()
     val retailerSummaries by viewModel.retailerSummaries.collectAsStateWithLifecycle()
     val rawStockSummary by viewModel.rawStockSummary.collectAsStateWithLifecycle()
@@ -134,7 +171,7 @@ private fun AuthenticatedWorkspace(userId: String) {
     }
 
     if (workspace.isLoading) {
-        Scaffold { padding ->
+        Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
             Box(
                 modifier = Modifier.fillMaxSize().padding(padding),
                 contentAlignment = Alignment.Center
@@ -163,6 +200,7 @@ private fun AuthenticatedWorkspace(userId: String) {
     }
 
     var currentTab by remember { mutableStateOf(MainTab.HOME) }
+    var entriesInitialFilter by remember { mutableStateOf("ALL") }
     var activeOverlay by remember { mutableStateOf<ActiveOverlay>(ActiveOverlay.None) }
     var showOperatorSwitcher by remember { mutableStateOf(false) }
     var homeDetailItem by remember { mutableStateOf<RecentActivityItem?>(null) }
@@ -172,6 +210,9 @@ private fun AuthenticatedWorkspace(userId: String) {
     val isOwner = viewModel.isCurrentOperatorOwner()
     val pendingSheetsCount = remember(workspace.syncQueue) {
         workspace.syncQueue.count { SyncStatus.fromRaw(it.syncStatus) != SyncStatus.SYNCED }
+    }
+    val expSummaryById = remember(expenseSummaries) {
+        expenseSummaries.associateBy { it.expense.id }
     }
 
     when (val overlay = activeOverlay) {
@@ -200,9 +241,10 @@ private fun AuthenticatedWorkspace(userId: String) {
                 strings = strings,
                 workspace = workspace,
                 availableRawGrams = rawStockSummary.availableGrams,
+                editingBatch = overlay.editingBatch,
                 isBusy = isBusy,
-                onSave = { prod, dt, lotId, pkts, calc, notes ->
-                    viewModel.savePacking(prod, dt, lotId, pkts, calc, notes) {
+                onSaveSmart = { dt, lotId, calc, varianceReason, notes, editedFromBatchId ->
+                    viewModel.saveSmartPacking(dt, lotId, calc, varianceReason, notes, editedFromBatchId) {
                         activeOverlay = ActiveOverlay.None
                     }
                 },
@@ -216,6 +258,7 @@ private fun AuthenticatedWorkspace(userId: String) {
                 strings = strings,
                 workspace = workspace,
                 finishedStock = finishedStockList,
+                availableRawGrams = rawStockSummary.availableGrams,
                 initialRetailerId = overlay.retailerId,
                 repeatFrom = overlay.repeatFrom,
                 isOwner = isOwner,
@@ -225,6 +268,12 @@ private fun AuthenticatedWorkspace(userId: String) {
                 },
                 onSave = { ret, dt, items, calc, mode, negOverride, notes ->
                     viewModel.saveSale(ret, dt, items, calc, mode, negOverride, notes) { saleId ->
+                        activeOverlay = ActiveOverlay.None
+                        lastSavedSaleIdForShare = saleId
+                    }
+                },
+                onSaveRaw = { ret, dt, basis, rateInput, calc, mode, negOverride, notes ->
+                    viewModel.saveRawSale(ret, dt, basis, rateInput, calc, mode, negOverride, notes) { saleId ->
                         activeOverlay = ActiveOverlay.None
                         lastSavedSaleIdForShare = saleId
                     }
@@ -256,8 +305,22 @@ private fun AuthenticatedWorkspace(userId: String) {
                 strings = strings,
                 workspace = workspace,
                 isBusy = isBusy,
-                onSave = { dt, cat, bucket, amt, mode, desc, inBatch ->
-                    viewModel.saveExpense(dt, cat, bucket, amt, mode, desc, "", "", "", inBatch) {
+                onSave = { dt, cat, bucket, amt, mode, desc, partyName, inBatch, paidNow, payDt, payRef ->
+                    viewModel.saveExpense(
+                        dateMillis = dt,
+                        category = cat,
+                        costBucket = bucket,
+                        amountPaise = amt,
+                        mode = mode,
+                        description = desc,
+                        partyId = "",
+                        partyName = partyName,
+                        linkedRecordId = "",
+                        includedInBatchCost = inBatch,
+                        paidNowPaise = paidNow,
+                        paymentDateMillis = payDt,
+                        paymentReference = payRef
+                    ) {
                         activeOverlay = ActiveOverlay.None
                     }
                 },
@@ -270,6 +333,9 @@ private fun AuthenticatedWorkspace(userId: String) {
             SettingsScreen(
                 strings = strings,
                 workspace = workspace,
+                cashBankEstimate = cashBankEstimate,
+                themeMode = themeMode,
+                onChangeThemeMode = onChangeThemeMode,
                 isOwner = isOwner,
                 isBusy = isBusy,
                 onUpdateSettings = { updates, msg -> viewModel.updateBusinessSettings(updates, msg) },
@@ -303,6 +369,7 @@ private fun AuthenticatedWorkspace(userId: String) {
         val useRail = maxWidth >= 600.dp
 
         Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 SyncAndOperatorTopBar(
@@ -312,21 +379,30 @@ private fun AuthenticatedWorkspace(userId: String) {
                     hasPendingWrites = workspace.syncMeta.hasPendingWrites,
                     pendingSheetsCount = pendingSheetsCount,
                     onSwitchOperatorClick = { showOperatorSwitcher = true },
-                    onSearchClick = { currentTab = MainTab.ENTRIES },
+                    onSearchClick = {
+                        entriesInitialFilter = "ALL"
+                        currentTab = MainTab.ENTRIES
+                    },
                     onSettingsClick = { activeOverlay = ActiveOverlay.Settings }
                 )
             },
             bottomBar = {
                 if (!useRail) {
-                    NavigationBar {
-                        MainTab.entries.forEach { tab ->
-                            NavigationBarItem(
-                                selected = currentTab == tab,
-                                onClick = { currentTab = tab },
-                                icon = { Icon(tab.icon, contentDescription = tabLabel(tab)) },
-                                label = { Text(tabLabel(tab), maxLines = 1) },
-                                modifier = Modifier.testTag(tab.tag)
-                            )
+                    Column {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                            MainTab.entries.forEach { tab ->
+                                NavigationBarItem(
+                                    selected = currentTab == tab,
+                                    onClick = {
+                                        if (tab == MainTab.ENTRIES) entriesInitialFilter = "ALL"
+                                        currentTab = tab
+                                    },
+                                    icon = { Icon(tab.icon, contentDescription = tabLabel(tab)) },
+                                    label = { Text(tabLabel(tab), maxLines = 1) },
+                                    modifier = Modifier.testTag(tab.tag)
+                                )
+                            }
                         }
                     }
                 }
@@ -334,17 +410,21 @@ private fun AuthenticatedWorkspace(userId: String) {
         ) { innerPadding ->
             Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                 if (useRail) {
-                    NavigationRail {
+                    NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
                         MainTab.entries.forEach { tab ->
                             NavigationRailItem(
                                 selected = currentTab == tab,
-                                onClick = { currentTab = tab },
+                                onClick = {
+                                    if (tab == MainTab.ENTRIES) entriesInitialFilter = "ALL"
+                                    currentTab = tab
+                                },
                                 icon = { Icon(tab.icon, contentDescription = tabLabel(tab)) },
                                 label = { Text(tabLabel(tab), maxLines = 1) },
                                 modifier = Modifier.testTag(tab.tag)
                             )
                         }
                     }
+                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
@@ -356,22 +436,40 @@ private fun AuthenticatedWorkspace(userId: String) {
                             canWrite = canWrite,
                             onAddPurchase = { activeOverlay = ActiveOverlay.Purchase() },
                             onAddSale = { activeOverlay = ActiveOverlay.Sale() },
-                            onAddPacking = { activeOverlay = ActiveOverlay.Packing },
+                            onAddPacking = { activeOverlay = ActiveOverlay.Packing() },
                             onAddPayment = { activeOverlay = ActiveOverlay.Payment() },
                             onAddExpense = { activeOverlay = ActiveOverlay.Expense },
                             onOpenActivityDetail = { homeDetailItem = it },
-                            onOpenEntriesTab = { currentTab = MainTab.ENTRIES },
+                            onOpenEntriesTab = {
+                                entriesInitialFilter = "ALL"
+                                currentTab = MainTab.ENTRIES
+                            },
+                            onOpenUnpaidExpenses = {
+                                entriesInitialFilter = "EXPENSE_DUE"
+                                currentTab = MainTab.ENTRIES
+                            },
                             onOpenPartiesTab = { currentTab = MainTab.PARTIES },
-                            onOpenStockTab = { currentTab = MainTab.STOCK }
+                            onOpenStockTab = { currentTab = MainTab.STOCK },
+                            onOpenReportsTab = { currentTab = MainTab.REPORTS }
                         )
 
                         MainTab.ENTRIES -> EntriesScreen(
                             strings = strings,
                             workspace = workspace,
                             allActivity = recentActivity,
+                            expenseSummaries = expenseSummaries,
                             isOwner = isOwner,
+                            canWrite = canWrite,
+                            initialTypeFilter = entriesInitialFilter,
                             onRepeatPurchase = { activeOverlay = ActiveOverlay.Purchase(repeatFrom = it) },
                             onRepeatSale = { activeOverlay = ActiveOverlay.Sale(repeatFrom = it) },
+                            onEditPackingBatch = { batch -> activeOverlay = ActiveOverlay.Packing(editingBatch = batch) },
+                            onPayExpense = { exp, existingPaid, amt, dt, mode, refNo, desc ->
+                                viewModel.payExpense(exp, existingPaid, amt, dt, mode, refNo, desc)
+                            },
+                            onResolveLegacyExpense = { exp, markAsPaid, mode, dt ->
+                                viewModel.resolveLegacyExpense(exp, markAsPaid, mode, dt)
+                            },
                             onReverseEntry = { col, id, reason -> viewModel.reverseEntry(col, id, reason) }
                         )
 
@@ -437,7 +535,9 @@ private fun AuthenticatedWorkspace(userId: String) {
         EntryDetailModal(
             item = item,
             workspace = workspace,
+            expenseSummary = if (item.type == "EXPENSE") expSummaryById[item.id] else null,
             isOwner = isOwner,
+            canWrite = canWrite,
             onShareSalePdf = { sale ->
                 val biz = workspace.business ?: return@EntryDetailModal
                 val retailer = workspace.retailers.firstOrNull { it.id == sale.retailerId }
@@ -446,6 +546,18 @@ private fun AuthenticatedWorkspace(userId: String) {
             },
             onRepeatPurchase = { homeDetailItem = null; activeOverlay = ActiveOverlay.Purchase(repeatFrom = it) },
             onRepeatSale = { homeDetailItem = null; activeOverlay = ActiveOverlay.Sale(repeatFrom = it) },
+            onEditPackingBatch = { batch ->
+                homeDetailItem = null
+                activeOverlay = ActiveOverlay.Packing(editingBatch = batch)
+            },
+            onPayExpense = { exp, existingPaid, amt, dt, mode, refNo, desc ->
+                homeDetailItem = null
+                viewModel.payExpense(exp, existingPaid, amt, dt, mode, refNo, desc)
+            },
+            onResolveLegacyExpense = { exp, markAsPaid, mode, dt ->
+                homeDetailItem = null
+                viewModel.resolveLegacyExpense(exp, markAsPaid, mode, dt)
+            },
             onReverse = { col, id, reason ->
                 homeDetailItem = null
                 viewModel.reverseEntry(col, id, reason)

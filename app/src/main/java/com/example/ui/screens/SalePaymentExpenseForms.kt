@@ -41,6 +41,7 @@ fun SaleFormScreen(
     strings: AppStrings,
     workspace: BusinessWorkspaceData,
     finishedStock: List<FinishedProductStock>,
+    availableRawGrams: Long = 0L,
     initialRetailerId: String? = null,
     repeatFrom: SaleRecord? = null,
     isOwner: Boolean,
@@ -55,6 +56,16 @@ fun SaleFormScreen(
         negativeStockOverride: Boolean,
         notes: String
     ) -> Unit,
+    onSaveRaw: (
+        retailer: PartyRecord,
+        dateMillis: Long,
+        rawRateBasis: RateBasis,
+        rawRateInputPaise: Long,
+        calc: SaleCalcResult,
+        paymentMode: PaymentMode,
+        negativeStockOverride: Boolean,
+        notes: String
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
     onClose: () -> Unit
 ) {
     BackHandler(onBack = onClose)
@@ -62,10 +73,14 @@ fun SaleFormScreen(
     val activeProducts = workspace.products.filter { it.active }
     val stockByProduct = remember(finishedStock) { finishedStock.associateBy { it.product.id } }
 
+    var saleType by remember {
+        mutableStateOf(repeatFrom?.let { SaleType.fromRaw(it.saleType) } ?: SaleType.PACKED)
+    }
     var selectedRetailerId by remember { mutableStateOf(repeatFrom?.retailerId ?: initialRetailerId ?: "") }
     val selectedRetailer = workspace.retailers.firstOrNull { it.id == selectedRetailerId }
     var dateMillis by remember { mutableStateOf(System.currentTimeMillis()) }
 
+    // Packed Sale state
     var nextLineUid by remember { mutableIntStateOf(10) }
     var lines by remember {
         mutableStateOf(
@@ -84,6 +99,24 @@ fun SaleFormScreen(
                     )
                 )
             }
+        )
+    }
+
+    // Raw Mungfali Sale state
+    var rawUnit by remember { mutableStateOf(WeightUnit.fromRaw(biz.defaultWeightUnit)) }
+    var rawRateBasis by remember { mutableStateOf(repeatFrom?.let { RateBasis.fromRaw(it.rawRateBasis) } ?: RateBasis.PER_KG) }
+    var rawQtyText by remember {
+        mutableStateOf(
+            if (repeatFrom != null && SaleType.fromRaw(repeatFrom.saleType) == SaleType.RAW && repeatFrom.rawQuantityGrams > 0L) {
+                (repeatFrom.rawQuantityGrams / 1000.0).toString()
+            } else ""
+        )
+    }
+    var rawRateText by remember {
+        mutableStateOf(
+            if (repeatFrom != null && SaleType.fromRaw(repeatFrom.saleType) == SaleType.RAW && repeatFrom.rawRateInputPaise > 0L) {
+                Formatters.paiseToInputString(repeatFrom.rawRateInputPaise)
+            } else ""
         )
     }
 
@@ -112,11 +145,20 @@ fun SaleFormScreen(
         }
     }
 
-    val insufficientProducts = remember(saleItems, stockByProduct) {
-        saleItems.groupBy { it.productId }.mapNotNull { (pid, grouped) ->
-            val needed = grouped.sumOf { it.packets }
-            val avail = stockByProduct[pid]?.availablePackets ?: 0L
-            if (needed > avail) "${grouped.first().productName}: need $needed, have $avail" else null
+    val rawQtyGrams = Formatters.parseWeightToGrams(rawQtyText, rawUnit) ?: 0L
+    val rawRateInputPaise = Formatters.parseRupeesToPaise(rawRateText) ?: 0L
+
+    val insufficientMessages = remember(saleType, saleItems, stockByProduct, rawQtyGrams, availableRawGrams) {
+        if (saleType == SaleType.RAW) {
+            if (rawQtyGrams > availableRawGrams) {
+                listOf("Raw Mungfali: need ${Formatters.formatWeight(rawQtyGrams)}, have ${Formatters.formatWeight(availableRawGrams)}")
+            } else emptyList()
+        } else {
+            saleItems.groupBy { it.productId }.mapNotNull { (pid, grouped) ->
+                val needed = grouped.sumOf { it.packets }
+                val avail = stockByProduct[pid]?.availablePackets ?: 0L
+                if (needed > avail) "${grouped.first().productName}: need $needed, have $avail" else null
+            }
         }
     }
 
@@ -124,8 +166,20 @@ fun SaleFormScreen(
     val deliveryPaise = Formatters.parseRupeesToPaise(deliveryText) ?: 0L
     val receivedPaise = Formatters.parseRupeesToPaise(receivedNowText) ?: 0L
 
-    val calc = remember(saleItems, discountPaise, deliveryPaise, applyGst, biz.defaultGstBasisPoints, receivedPaise) {
-        AccountingEngine.calculateSale(saleItems, discountPaise, deliveryPaise, applyGst, biz.defaultGstBasisPoints, receivedPaise)
+    val calc = remember(
+        saleType, saleItems, rawQtyGrams, rawRateInputPaise, rawRateBasis,
+        discountPaise, deliveryPaise, applyGst, biz.defaultGstBasisPoints, receivedPaise
+    ) {
+        if (saleType == SaleType.RAW) {
+            AccountingEngine.calculateRawSale(
+                rawQtyGrams, rawRateInputPaise, rawRateBasis,
+                discountPaise, deliveryPaise, applyGst, biz.defaultGstBasisPoints, receivedPaise
+            )
+        } else {
+            AccountingEngine.calculateSale(
+                saleItems, discountPaise, deliveryPaise, applyGst, biz.defaultGstBasisPoints, receivedPaise
+            )
+        }
     }
 
     Scaffold(
@@ -148,8 +202,24 @@ fun SaleFormScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Dual Revenue Stream Toggle: Packed Products vs Direct Raw Mungfali Trading
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = saleType == SaleType.PACKED,
+                    onClick = { saleType = SaleType.PACKED },
+                    label = { Text("Packed Products") },
+                    modifier = Modifier.weight(1f).testTag("sale_type_packed")
+                )
+                FilterChip(
+                    selected = saleType == SaleType.RAW,
+                    onClick = { saleType = SaleType.RAW },
+                    label = { Text("Raw Mungfali Sale") },
+                    modifier = Modifier.weight(1f).testTag("sale_type_raw")
+                )
+            }
+
             SearchablePartySelector(
-                label = "Retailer",
+                label = if (saleType == SaleType.RAW) "Buyer / Trader / Retailer" else "Retailer",
                 parties = workspace.retailers,
                 selectedParty = selectedRetailer,
                 onSelect = { selectedRetailerId = it.id },
@@ -159,89 +229,130 @@ fun SaleFormScreen(
 
             DateSelectorField(label = strings.date, dateMillis = dateMillis, onDateSelected = { dateMillis = it })
 
-            // Multi-item Product Lines
-            lines.forEachIndexed { idx, line ->
-                val prod = activeProducts.firstOrNull { it.id == line.productId }
-                val avail = stockByProduct[line.productId]?.availablePackets ?: 0L
-                KhataCard(modifier = Modifier.fillMaxWidth()) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Item ${idx + 1} • Stock: $avail pkts", style = MaterialTheme.typography.labelLarge)
-                        if (lines.size > 1) {
-                            IconButton(onClick = { lines = lines.filterNot { it.uid == line.uid } }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Remove item", tint = TerracottaRed)
-                            }
-                        }
+            if (saleType == SaleType.RAW) {
+                KhataCard(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Available Raw Stock", style = MaterialTheme.typography.bodyMedium)
+                        Text(Formatters.formatWeight(availableRawGrams), style = NumericBodyStyle, color = HarvestGreen)
                     }
-                    FlowRowProducts(
-                        products = activeProducts,
-                        selectedId = line.productId,
-                        onSelect = { chosen ->
-                            lines = lines.map {
-                                if (it.uid == line.uid) it.copy(
-                                    productId = chosen.id,
-                                    rateText = if (chosen.defaultSellingRatePaise > 0L) Formatters.paiseToInputString(chosen.defaultSellingRatePaise) else it.rateText
-                                ) else it
-                            }
-                        }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    NumericTextField(
+                        value = rawQtyText,
+                        onValueChange = { rawQtyText = it },
+                        label = "Raw Qty (${if (rawUnit == WeightUnit.KG) "kg" else "qtl"})",
+                        enableVoice = true,
+                        testTag = "raw_sale_qty_input",
+                        modifier = Modifier.weight(1f)
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        NumericTextField(
-                            value = line.packetsText,
-                            onValueChange = { v -> lines = lines.map { if (it.uid == line.uid) it.copy(packetsText = v) else it } },
-                            label = "Packets",
-                            allowDecimal = false,
-                            enableVoice = true,
-                            testTag = "sale_packets_input_$idx",
-                            modifier = Modifier.weight(1f)
-                        )
-                        NumericTextField(
-                            value = line.rateText,
-                            onValueChange = { v -> lines = lines.map { if (it.uid == line.uid) it.copy(rateText = v) else it } },
-                            label = "Rate / pkt",
-                            prefixText = "₹",
-                            enableVoice = true,
-                            testTag = "sale_rate_input_$idx",
-                            modifier = Modifier.weight(1f)
-                        )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FilterChip(selected = rawUnit == WeightUnit.KG, onClick = { rawUnit = WeightUnit.KG }, label = { Text("kg") })
+                        FilterChip(selected = rawUnit == WeightUnit.QUINTAL, onClick = { rawUnit = WeightUnit.QUINTAL }, label = { Text("qtl") })
                     }
-                    val pkts = line.packetsText.toLongOrNull() ?: 0L
-                    val rate = Formatters.parseRupeesToPaise(line.rateText) ?: 0L
-                    if (pkts > 0L && prod != null) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Line Total: ${Formatters.formatRupees(pkts * rate)} (${Formatters.formatWeight(pkts * prod.packetWeightGrams)})",
-                            style = NumericBodyStyle,
-                            color = HarvestGreen
-                        )
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    NumericTextField(
+                        value = rawRateText,
+                        onValueChange = { rawRateText = it },
+                        label = "Selling Rate (${if (rawRateBasis == RateBasis.PER_KG) "/kg" else "/qtl"})",
+                        prefixText = "₹",
+                        enableVoice = true,
+                        testTag = "raw_sale_rate_input",
+                        modifier = Modifier.weight(1f)
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FilterChip(selected = rawRateBasis == RateBasis.PER_KG, onClick = { rawRateBasis = RateBasis.PER_KG }, label = { Text("/kg") })
+                        FilterChip(selected = rawRateBasis == RateBasis.PER_QUINTAL, onClick = { rawRateBasis = RateBasis.PER_QUINTAL }, label = { Text("/qtl") })
                     }
+                }
+            } else {
+                lines.forEachIndexed { idx, line ->
+                    val prod = activeProducts.firstOrNull { it.id == line.productId }
+                    val avail = stockByProduct[line.productId]?.availablePackets ?: 0L
+                    KhataCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Item ${idx + 1} • Stock: $avail pkts", style = MaterialTheme.typography.labelLarge)
+                            if (lines.size > 1) {
+                                IconButton(onClick = { lines = lines.filterNot { it.uid == line.uid } }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Remove item", tint = TerracottaRed)
+                                }
+                            }
+                        }
+                        FlowRowProducts(
+                            products = activeProducts,
+                            selectedId = line.productId,
+                            onSelect = { chosen ->
+                                lines = lines.map {
+                                    if (it.uid == line.uid) it.copy(
+                                        productId = chosen.id,
+                                        rateText = if (chosen.defaultSellingRatePaise > 0L) Formatters.paiseToInputString(chosen.defaultSellingRatePaise) else it.rateText
+                                    ) else it
+                                }
+                            }
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            NumericTextField(
+                                value = line.packetsText,
+                                onValueChange = { v -> lines = lines.map { if (it.uid == line.uid) it.copy(packetsText = v) else it } },
+                                label = "Packets",
+                                allowDecimal = false,
+                                enableVoice = true,
+                                testTag = "sale_packets_input_$idx",
+                                modifier = Modifier.weight(1f)
+                            )
+                            NumericTextField(
+                                value = line.rateText,
+                                onValueChange = { v -> lines = lines.map { if (it.uid == line.uid) it.copy(rateText = v) else it } },
+                                label = "Rate / pkt",
+                                prefixText = "₹",
+                                enableVoice = true,
+                                testTag = "sale_rate_input_$idx",
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        val pkts = line.packetsText.toLongOrNull() ?: 0L
+                        val rate = Formatters.parseRupeesToPaise(line.rateText) ?: 0L
+                        if (pkts > 0L && prod != null) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "Line Total: ${Formatters.formatRupees(pkts * rate)} (${Formatters.formatWeight(pkts * prod.packetWeightGrams)})",
+                                style = NumericBodyStyle,
+                                color = HarvestGreen
+                            )
+                        }
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        val nextProd = activeProducts.firstOrNull()
+                        lines = lines + DraftSaleLine(
+                            uid = nextLineUid++,
+                            productId = nextProd?.id ?: "",
+                            packetsText = "",
+                            rateText = nextProd?.defaultSellingRatePaise?.takeIf { it > 0 }?.let { Formatters.paiseToInputString(it) } ?: ""
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Add Another Product")
                 }
             }
 
-            OutlinedButton(
-                onClick = {
-                    val nextProd = activeProducts.firstOrNull()
-                    lines = lines + DraftSaleLine(
-                        uid = nextLineUid++,
-                        productId = nextProd?.id ?: "",
-                        packetsText = "",
-                        rateText = nextProd?.defaultSellingRatePaise?.takeIf { it > 0 }?.let { Formatters.paiseToInputString(it) } ?: ""
-                    )
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Default.Add, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text("Add Another Product")
-            }
-
-            if (insufficientProducts.isNotEmpty()) {
+            if (insufficientMessages.isNotEmpty()) {
                 KhataCard(containerColor = MaterialTheme.colorScheme.errorContainer) {
-                    Text("Insufficient Finished Stock", fontWeight = FontWeight.Bold, color = TerracottaRed)
-                    insufficientProducts.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall, color = TerracottaRed) }
+                    Text(
+                        if (saleType == SaleType.RAW) "Insufficient Raw Stock" else "Insufficient Finished Stock",
+                        fontWeight = FontWeight.Bold,
+                        color = TerracottaRed
+                    )
+                    insufficientMessages.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall, color = TerracottaRed) }
                     if (!biz.allowNegativeStockOverride) {
                         Text(
-                            "Enable Negative Stock Override in Settings (Owner) or pack more packets first.",
+                            "Enable Negative Stock Override in Settings (Owner) or record purchase/packing first.",
                             style = MaterialTheme.typography.labelSmall,
                             color = TerracottaRed
                         )
@@ -263,8 +374,12 @@ fun SaleFormScreen(
 
             KhataCard(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Total Packets / Weight")
-                    Text("${calc.totalPackets} pkts (${Formatters.formatWeight(calc.totalWeightGrams)})", style = NumericBodyStyle)
+                    Text(if (saleType == SaleType.RAW) "Raw Weight Sold" else "Total Packets / Weight")
+                    Text(
+                        if (saleType == SaleType.RAW) "${Formatters.formatWeight(calc.rawQuantityGrams)} @ ${Formatters.formatRupees(calc.rawRatePerKgPaise)}/kg"
+                        else "${calc.totalPackets} pkts (${Formatters.formatWeight(calc.totalWeightGrams)})",
+                        style = NumericBodyStyle
+                    )
                 }
                 if (calc.taxPaise > 0L) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -303,24 +418,30 @@ fun SaleFormScreen(
             OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(strings.notes) }, modifier = Modifier.fillMaxWidth())
 
             val canOverride = biz.allowNegativeStockOverride && isOwner
-            val stockBlocked = insufficientProducts.isNotEmpty() && !canOverride
+            val stockBlocked = insufficientMessages.isNotEmpty() && !canOverride
+            val hasValidQty = if (saleType == SaleType.RAW) rawQtyGrams > 0L else saleItems.isNotEmpty()
 
             Button(
                 onClick = {
                     val ret = selectedRetailer ?: return@Button
-                    if (insufficientProducts.isNotEmpty() && canOverride) {
+                    if (insufficientMessages.isNotEmpty() && canOverride) {
                         showNegStockDialog = true
+                    } else if (saleType == SaleType.RAW) {
+                        onSaveRaw(ret, dateMillis, rawRateBasis, rawRateInputPaise, calc, paymentMode, false, notes.trim())
                     } else {
                         onSave(ret, dateMillis, saleItems, calc, paymentMode, false, notes.trim())
                     }
                 },
-                enabled = !isBusy && selectedRetailer != null && saleItems.isNotEmpty() && calc.grandTotalPaise > 0L && !stockBlocked,
+                enabled = !isBusy && selectedRetailer != null && hasValidQty && calc.grandTotalPaise > 0L && !stockBlocked,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp)
                     .testTag("sale_save_button")
             ) {
-                Text(if (isBusy) "Saving..." else "${strings.save} ${strings.sale}", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    if (isBusy) "Saving..." else if (saleType == SaleType.RAW) "Save Raw Sale" else "${strings.save} ${strings.sale}",
+                    style = MaterialTheme.typography.titleMedium
+                )
             }
             Spacer(Modifier.height(24.dp))
         }
@@ -328,7 +449,7 @@ fun SaleFormScreen(
 
     if (showQuickAdd) {
         QuickAddPartyDialog(
-            title = "New Retailer",
+            title = "New Retailer / Buyer",
             onDismiss = { showQuickAdd = false },
             onSave = { name, phone ->
                 showQuickAdd = false
@@ -341,11 +462,15 @@ fun SaleFormScreen(
         AlertDialog(
             onDismissRequest = { showNegStockDialog = false },
             title = { Text("Confirm Negative Stock Override") },
-            text = { Text("This sale exceeds available packed stock. Owner override will be logged in Audit Log.") },
+            text = { Text("This sale exceeds available stock. Owner override will be logged in Audit Log.") },
             confirmButton = {
                 Button(onClick = {
                     showNegStockDialog = false
-                    onSave(selectedRetailer, dateMillis, saleItems, calc, paymentMode, true, notes.trim())
+                    if (saleType == SaleType.RAW) {
+                        onSaveRaw(selectedRetailer, dateMillis, rawRateBasis, rawRateInputPaise, calc, paymentMode, true, notes.trim())
+                    } else {
+                        onSave(selectedRetailer, dateMillis, saleItems, calc, paymentMode, true, notes.trim())
+                    }
                 }) { Text("Override & Save") }
             },
             dismissButton = {
@@ -479,6 +604,12 @@ fun PaymentFormScreen(
 
             Text(strings.paymentMode, style = MaterialTheme.typography.labelLarge)
             PaymentModeSelector(selected = mode, onSelect = { mode = it })
+            val accLabel = when (PaymentAccount.fromMode(mode)) {
+                PaymentAccount.CASH -> "Affects Cash Drawer balance"
+                PaymentAccount.BANK -> "Affects Bank Account balance (UPI / Transfer / Cheque)"
+                PaymentAccount.OTHER -> "Tracked separately under Non-Cash / Non-Bank settlements"
+            }
+            Text(accLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
             if (linkableInvoices.isNotEmpty()) {
                 Text("Allocate to Invoice (optional — leave Unallocated for running account)", style = MaterialTheme.typography.labelMedium)
@@ -544,7 +675,11 @@ fun ExpenseFormScreen(
         amountPaise: Long,
         mode: PaymentMode,
         description: String,
-        includedInBatchCost: Boolean
+        partyName: String,
+        includedInBatchCost: Boolean,
+        paidNowPaise: Long,
+        paymentDateMillis: Long,
+        paymentReference: String
     ) -> Unit,
     onClose: () -> Unit
 ) {
@@ -552,14 +687,27 @@ fun ExpenseFormScreen(
 
     val categories = workspace.business?.expenseCategories?.ifEmpty { DEFAULT_EXPENSE_CATEGORIES } ?: DEFAULT_EXPENSE_CATEGORIES
     var selectedCategory by remember { mutableStateOf(categories.first()) }
-    var bucket by remember { mutableStateOf(ExpenseBucket.OPERATING) }
+    var bucket by remember { mutableStateOf(defaultBucketForCategory(categories.first())) }
     var dateMillis by remember { mutableStateOf(System.currentTimeMillis()) }
     var amountText by remember { mutableStateOf("") }
+
+    // Separated Payment Tracking
+    var payStatusChoice by remember { mutableStateOf(ExpensePaymentStatus.PAID) }
+    var partialPaidText by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf(PaymentMode.CASH) }
+    var paymentDateMillis by remember { mutableStateOf(System.currentTimeMillis()) }
+    var paymentReference by remember { mutableStateOf("") }
+    var partyName by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var includedInBatchCost by remember { mutableStateOf(false) }
 
     val amountPaise = Formatters.parseRupeesToPaise(amountText) ?: 0L
+    val paidNowPaise = when (payStatusChoice) {
+        ExpensePaymentStatus.PAID -> amountPaise
+        ExpensePaymentStatus.PARTIALLY_PAID -> (Formatters.parseRupeesToPaise(partialPaidText) ?: 0L).coerceIn(0L, amountPaise)
+        else -> 0L
+    }
+    val outstandingPaise = maxOf(0L, amountPaise - paidNowPaise)
 
     Scaffold(
         topBar = {
@@ -581,7 +729,10 @@ fun ExpenseFormScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            DateSelectorField(label = strings.date, dateMillis = dateMillis, onDateSelected = { dateMillis = it })
+            DateSelectorField(label = "Expense / Bill Date", dateMillis = dateMillis, onDateSelected = {
+                dateMillis = it
+                paymentDateMillis = it
+            })
 
             Text("Category", style = MaterialTheme.typography.labelLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -590,11 +741,7 @@ fun ExpenseFormScreen(
                         selected = selectedCategory == cat,
                         onClick = {
                             selectedCategory = cat
-                            bucket = when {
-                                cat.contains("Pack", true) -> ExpenseBucket.PACKING
-                                cat.contains("Transport", true) || cat.contains("Load", true) -> ExpenseBucket.SELLING_DISTRIBUTION
-                                else -> ExpenseBucket.OPERATING
-                            }
+                            bucket = defaultBucketForCategory(cat)
                         },
                         label = { Text(cat) }
                     )
@@ -604,17 +751,95 @@ fun ExpenseFormScreen(
             NumericTextField(
                 value = amountText,
                 onValueChange = { amountText = it },
-                label = strings.amount,
+                label = "Total Expense Amount",
                 prefixText = "₹",
                 enableVoice = true,
                 testTag = "expense_amount_input",
                 modifier = Modifier.fillMaxWidth()
             )
 
-            Text(strings.paymentMode, style = MaterialTheme.typography.labelLarge)
-            PaymentModeSelector(selected = mode, onSelect = { mode = it })
+            // Payment Status Separation (Paid / Partial / Unpaid Pay Later)
+            Text("Payment Status (Cash/Bank Impact)", style = MaterialTheme.typography.labelLarge)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = payStatusChoice == ExpensePaymentStatus.PAID,
+                    onClick = { payStatusChoice = ExpensePaymentStatus.PAID },
+                    label = { Text("Paid Full") },
+                    modifier = Modifier.weight(1f).testTag("expense_status_paid")
+                )
+                FilterChip(
+                    selected = payStatusChoice == ExpensePaymentStatus.PARTIALLY_PAID,
+                    onClick = { payStatusChoice = ExpensePaymentStatus.PARTIALLY_PAID },
+                    label = { Text("Partial") },
+                    modifier = Modifier.weight(1f).testTag("expense_status_partial")
+                )
+                FilterChip(
+                    selected = payStatusChoice == ExpensePaymentStatus.UNPAID,
+                    onClick = { payStatusChoice = ExpensePaymentStatus.UNPAID },
+                    label = { Text("Unpaid") },
+                    modifier = Modifier.weight(1f).testTag("expense_status_unpaid")
+                )
+            }
 
-            Text("Cost Bucket", style = MaterialTheme.typography.labelLarge)
+            if (payStatusChoice == ExpensePaymentStatus.PARTIALLY_PAID) {
+                NumericTextField(
+                    value = partialPaidText,
+                    onValueChange = { partialPaidText = it },
+                    label = "Amount Paid Now (₹)",
+                    prefixText = "₹",
+                    testTag = "expense_paid_now_input",
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (payStatusChoice != ExpensePaymentStatus.UNPAID) {
+                Text(strings.paymentMode, style = MaterialTheme.typography.labelLarge)
+                PaymentModeSelector(selected = mode, onSelect = { mode = it })
+                val accNote = when (PaymentAccount.fromMode(mode)) {
+                    PaymentAccount.CASH -> "Reduces Cash Drawer by ${Formatters.formatRupees(paidNowPaise)}"
+                    PaymentAccount.BANK -> "Reduces Bank Balance by ${Formatters.formatRupees(paidNowPaise)}"
+                    PaymentAccount.OTHER -> "Tracked separately under Non-Cash / Non-Bank settlements"
+                }
+                Text(accNote, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                DateSelectorField(label = "Payment Date", dateMillis = paymentDateMillis, onDateSelected = { paymentDateMillis = it })
+                OutlinedTextField(
+                    value = paymentReference,
+                    onValueChange = { paymentReference = it },
+                    label = { Text("Payment Reference / Bill # (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                KhataCard(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
+                    Text(
+                        "Unpaid expense: counted in Profit & Loss today, does NOT reduce Cash/Bank until you record a payment later from Entries.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+
+            if (amountPaise > 0L) {
+                KhataCard(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Total Expense")
+                        Text(Formatters.formatRupees(amountPaise), style = NumericBodyStyle)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Paid Now (Cash/Bank Outflow)")
+                        Text(Formatters.formatRupees(paidNowPaise), style = NumericBodyStyle, color = HarvestGreen)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Outstanding Payable")
+                        Text(
+                            Formatters.formatRupees(outstandingPaise),
+                            style = NumericBodyStyle,
+                            color = if (outstandingPaise > 0L) TerracottaRed else HarvestGreen
+                        )
+                    }
+                }
+            }
+
+            Text("Cost Bucket (P&L Classification)", style = MaterialTheme.typography.labelLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ExpenseBucket.entries.forEach { b ->
                     FilterChip(
@@ -632,9 +857,9 @@ fun ExpenseFormScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("Already included in Packing/Purchase cost?", fontWeight = FontWeight.SemiBold)
+                        Text("Already included in Purchase/Packing cost?", fontWeight = FontWeight.SemiBold)
                         Text(
-                            "Turn ON if this cost was already added in a Purchase or Packing batch so profit is never double-counted.",
+                            "Controls Profit & Loss ONLY (prevents double-counting). Actual payments ALWAYS reduce Cash/Bank.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -644,17 +869,30 @@ fun ExpenseFormScreen(
             }
 
             OutlinedTextField(
+                value = partyName,
+                onValueChange = { partyName = it },
+                label = { Text("Payee / Transporter / Vendor (optional)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
                 value = description,
                 onValueChange = { description = it },
                 label = { Text("Description / Notes") },
                 modifier = Modifier.fillMaxWidth()
             )
 
+            val partialValid = payStatusChoice != ExpensePaymentStatus.PARTIALLY_PAID || (paidNowPaise > 0L && paidNowPaise < amountPaise)
+
             Button(
                 onClick = {
-                    onSave(dateMillis, selectedCategory, bucket, amountPaise, mode, description.trim(), includedInBatchCost)
+                    onSave(
+                        dateMillis, selectedCategory, bucket, amountPaise, mode,
+                        description.trim(), partyName.trim(), includedInBatchCost,
+                        paidNowPaise, paymentDateMillis, paymentReference.trim()
+                    )
                 },
-                enabled = !isBusy && amountPaise > 0L,
+                enabled = !isBusy && amountPaise > 0L && partialValid,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp)
@@ -665,4 +903,12 @@ fun ExpenseFormScreen(
             Spacer(Modifier.height(24.dp))
         }
     }
+}
+
+private fun defaultBucketForCategory(cat: String): ExpenseBucket = when {
+    cat.contains("Incoming", true) || cat.contains("Loading", true) || cat.contains("Mandi", true) -> ExpenseBucket.DIRECT_PURCHASE
+    cat.contains("Pack", true) || cat.contains("Pouch", true) || cat.contains("Bag", true) -> ExpenseBucket.PACKING
+    cat.contains("Delivery", true) || cat.contains("Commission", true) || cat.contains("Retailer", true) -> ExpenseBucket.SELLING_DISTRIBUTION
+    cat.contains("Repair", true) || cat.contains("Misc", true) -> ExpenseBucket.OTHER
+    else -> ExpenseBucket.OPERATING
 }

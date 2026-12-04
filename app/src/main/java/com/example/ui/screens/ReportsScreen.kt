@@ -164,13 +164,20 @@ fun ReportsScreen(
                     MetricRow("Active Suppliers / Retailers", "${report.totalSuppliers} / ${report.totalRetailers}")
                     MetricRow("Total Raw Purchased", Formatters.formatWeight(report.totalRawPurchasedGrams))
                     MetricRow("Total Raw Packed", Formatters.formatWeight(report.totalRawPackedGrams))
+                    if (report.totalRawSoldGrams > 0L) {
+                        MetricRow("Raw Mungfali Sold Directly", Formatters.formatWeight(report.totalRawSoldGrams))
+                    }
                     MetricRow("Finished Weight Sold", "${Formatters.formatWeight(report.totalFinishedWeightSoldGrams)} (${report.totalPacketsSold} pkts)")
                     MetricRow("Net Sales (excl. Tax)", Formatters.formatRupees(report.totalNetSalesPaise), highlight = true)
                     MetricRow("Landed Purchases", Formatters.formatRupees(report.totalLandedPurchaseCostPaise))
                     MetricRow("Received from Retailers", Formatters.formatRupees(report.totalRetailerReceiptsPaise))
                     MetricRow("Paid to Suppliers", Formatters.formatRupees(report.totalSupplierPaymentsPaise))
+                    MetricRow("Expenses Paid (Cash/Bank)", Formatters.formatRupees(report.totalExpenseCashPaidInPeriodPaise))
                     MetricRow("Pending Receivables", Formatters.formatRupees(report.totalOutstandingReceivablesPaise), valueColor = SlateTeal)
-                    MetricRow("Pending Payables", Formatters.formatRupees(report.totalOutstandingPayablesPaise), valueColor = TerracottaRed)
+                    MetricRow("Pending Supplier Payables", Formatters.formatRupees(report.totalOutstandingPayablesPaise), valueColor = TerracottaRed)
+                    if (report.totalUnpaidExpensesPaise > 0L) {
+                        MetricRow("Unpaid Expense Bills", Formatters.formatRupees(report.totalUnpaidExpensesPaise), valueColor = TerracottaRed)
+                    }
                     MetricRow("Gross Profit", "${Formatters.formatRupees(report.grossProfitPaise)} (${Formatters.formatPercent(report.grossMarginPercent)})", highlight = true)
                     MetricRow(
                         "Net Profit Before Tax",
@@ -181,9 +188,40 @@ fun ReportsScreen(
                 }
             }
 
-            // SECTION I — Profitability & Cash Flow (Prominently near top for owner)
+            // DUAL-STREAM PROFITABILITY — Raw Mungfali Trading vs Packed Product Sales
             item {
-                SectionCard("Section I — Profitability & Cash Flow (${report.costingMethod.name})") {
+                val raw = report.rawTradingStream
+                val packed = report.packedProductStream
+                SectionCard("Dual-Stream Profitability (Raw vs Packed)") {
+                    Text("1. Raw Mungfali Trading", style = MaterialTheme.typography.labelLarge, color = RoastedAmber)
+                    MetricRow("Raw Weight Sold", Formatters.formatWeight(raw.weightSoldGrams))
+                    MetricRow("Net Raw Sales", Formatters.formatRupees(raw.netSalesPaise))
+                    MetricRow("Raw COGS (${report.costingMethod.name})", "-${Formatters.formatRupees(raw.cogsPaise)}")
+                    MetricRow(
+                        "Raw Trading Gross Profit",
+                        "${Formatters.formatRupees(raw.grossProfitPaise)} (${Formatters.formatPercent(raw.grossMarginPercent)})",
+                        highlight = true,
+                        valueColor = if (raw.grossProfitPaise >= 0L) HarvestGreen else TerracottaRed
+                    )
+
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    Text("2. Packed Product Sales", style = MaterialTheme.typography.labelLarge, color = HarvestGreen)
+                    MetricRow("Packets / Weight Sold", "${packed.packetsSold} pkts (${Formatters.formatWeight(packed.weightSoldGrams)})")
+                    MetricRow("Net Packed Sales", Formatters.formatRupees(packed.netSalesPaise))
+                    MetricRow("Packed COGS (${report.costingMethod.name})", "-${Formatters.formatRupees(packed.cogsPaise)}")
+                    MetricRow(
+                        "Packed Sales Gross Profit",
+                        "${Formatters.formatRupees(packed.grossProfitPaise)} (${Formatters.formatPercent(packed.grossMarginPercent)})",
+                        highlight = true,
+                        valueColor = if (packed.grossProfitPaise >= 0L) HarvestGreen else TerracottaRed
+                    )
+                }
+            }
+
+            // SECTION I — Profitability & Full Cash/Bank Reconciliation
+            item {
+                val cb = report.cashBankEstimate
+                SectionCard("Section I — Profit & Loss + Cash/Bank (${report.costingMethod.name})") {
                     MetricRow("Gross Sales", Formatters.formatRupees(report.totalGrossSalesPaise))
                     MetricRow("Less: Discounts & Returns", "-${Formatters.formatRupees(report.totalSalesDiscountsPaise + report.totalSalesReturnsPaise)}")
                     MetricRow("Net Sales Revenue (Tax ${Formatters.formatRupees(report.totalSalesTaxPaise)} excl.)", Formatters.formatRupees(report.totalNetSalesPaise), highlight = true)
@@ -197,11 +235,61 @@ fun ReportsScreen(
                         highlight = true,
                         valueColor = if (report.netProfitBeforeTaxPaise >= 0) HarvestGreen else TerracottaRed
                     )
-                    Spacer(Modifier.height(4.dp))
-                    Text("Cash & Bank Position (Separate from Profit)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    MetricRow("Cash Collected in Period", Formatters.formatRupees(report.cashCollectedInPeriodPaise))
-                    MetricRow("Est. Cash in Hand", Formatters.formatRupees(report.cashBankEstimate.cashBalancePaise))
-                    MetricRow("Est. Bank Balance", Formatters.formatRupees(report.cashBankEstimate.bankBalancePaise))
+
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    Text("Cash Drawer Reconciliation (Zero P&L impact on transfers/capital)", style = MaterialTheme.typography.labelLarge, color = HarvestGreen)
+                    if (cb.cutoffAppliedMillis > 0L) {
+                        Text(
+                            "Opening balances as of ${Formatters.formatFullDate(cb.cutoffAppliedMillis)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    MetricRow("Opening Cash", Formatters.formatRupees(cb.openingCashPaise))
+                    MetricRow("+ Cash Receipts", Formatters.formatRupees(cb.cashReceivedPaise))
+                    if (cb.ownerCapitalInCashPaise > 0L) MetricRow("+ Owner Capital (Cash)", Formatters.formatRupees(cb.ownerCapitalInCashPaise))
+                    if (cb.bankToCashTransfersPaise > 0L) MetricRow("+ Transfers In (Bank → Cash)", Formatters.formatRupees(cb.bankToCashTransfersPaise))
+                    MetricRow("- Actual Cash Payments", "-${Formatters.formatRupees(cb.cashPaidPaise)}")
+                    if (cb.ownerWithdrawalsCashPaise > 0L) MetricRow("- Owner Withdrawals (Cash)", "-${Formatters.formatRupees(cb.ownerWithdrawalsCashPaise)}")
+                    if (cb.cashToBankTransfersPaise > 0L) MetricRow("- Transfers Out (Cash → Bank)", "-${Formatters.formatRupees(cb.cashToBankTransfersPaise)}")
+                    MetricRow(
+                        "Closing Cash in Hand",
+                        Formatters.formatRupees(cb.cashBalancePaise),
+                        highlight = true,
+                        valueColor = if (cb.cashBalancePaise >= 0L) HarvestGreen else TerracottaRed
+                    )
+
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    Text("Bank Account Reconciliation (UPI • Bank Transfer • Cheque)", style = MaterialTheme.typography.labelLarge, color = SlateTeal)
+                    MetricRow("Opening Bank", Formatters.formatRupees(cb.openingBankPaise))
+                    MetricRow("+ Bank Receipts", Formatters.formatRupees(cb.bankReceivedPaise))
+                    if (cb.ownerCapitalInBankPaise > 0L) MetricRow("+ Owner Capital (Bank)", Formatters.formatRupees(cb.ownerCapitalInBankPaise))
+                    if (cb.cashToBankTransfersPaise > 0L) MetricRow("+ Transfers In (Cash → Bank)", Formatters.formatRupees(cb.cashToBankTransfersPaise))
+                    MetricRow("- Actual Bank Payments", "-${Formatters.formatRupees(cb.bankPaidPaise)}")
+                    if (cb.ownerWithdrawalsBankPaise > 0L) MetricRow("- Owner Withdrawals (Bank)", "-${Formatters.formatRupees(cb.ownerWithdrawalsBankPaise)}")
+                    if (cb.bankToCashTransfersPaise > 0L) MetricRow("- Transfers Out (Bank → Cash)", "-${Formatters.formatRupees(cb.bankToCashTransfersPaise)}")
+                    MetricRow(
+                        "Closing Bank Balance",
+                        Formatters.formatRupees(cb.bankBalancePaise),
+                        highlight = true,
+                        valueColor = if (cb.bankBalancePaise >= 0L) SlateTeal else TerracottaRed
+                    )
+
+                    if (cb.otherAccountReceiptsPaise > 0L || cb.otherAccountPaymentsPaise > 0L) {
+                        HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                        MetricRow("Other Mode Receipts (Non-Cash/Bank)", Formatters.formatRupees(cb.otherAccountReceiptsPaise))
+                        MetricRow("Other Mode Payments (Non-Cash/Bank)", Formatters.formatRupees(cb.otherAccountPaymentsPaise))
+                    }
+                    if (cb.unpaidExpensesPaise > 0L) {
+                        MetricRow("Unpaid Expense Bills (Not deducted from Cash/Bank)", Formatters.formatRupees(cb.unpaidExpensesPaise), valueColor = TerracottaRed)
+                    }
+                    if (cb.legacyUnreviewedCount > 0) {
+                        MetricRow(
+                            "Legacy Unreviewed Expenses (${cb.legacyUnreviewedCount})",
+                            Formatters.formatRupees(cb.legacyUnreviewedExpensesPaise),
+                            valueColor = RoastedAmber
+                        )
+                    }
                 }
             }
 
@@ -239,7 +327,7 @@ fun ReportsScreen(
                             Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Column(Modifier.weight(1f)) {
                                     Text(r.retailer.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${r.saleCount} bills • ${r.totalPacketsSold} pkts • GP ${Formatters.formatRupees(r.grossProfitContributionPaise)}", style = MaterialTheme.typography.labelSmall)
+                                    Text("${r.saleCount} bills • ${r.totalPacketsSold} pkts • ${Formatters.formatWeight(r.totalWeightSoldGrams)} • GP ${Formatters.formatRupees(r.grossProfitContributionPaise)}", style = MaterialTheme.typography.labelSmall)
                                 }
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(Formatters.formatRupees(r.totalSalesValuePaise), style = NumericBodyStyle)
@@ -268,9 +356,18 @@ fun ReportsScreen(
             // SECTION E — Packing Analysis
             item {
                 SectionCard("Section E — Packing Analysis") {
-                    MetricRow("Raw Consumed", Formatters.formatWeight(report.totalRawPackedGrams))
+                    MetricRow("Net Raw Consumed", Formatters.formatWeight(report.totalRawPackedGrams))
+                    if (report.totalRecoverableRawReturnedGrams > 0L) {
+                        MetricRow("Recoverable Raw Returned", Formatters.formatWeight(report.totalRecoverableRawReturnedGrams), valueColor = HarvestGreen)
+                    }
                     MetricRow("Finished Output", "${report.totalPacketsProduced} pkts (${Formatters.formatWeight(report.totalFinishedProducedGrams)})")
+                    if (report.totalDefectivePackets > 0L) {
+                        MetricRow("Defective Packets", "${report.totalDefectivePackets} pkts", valueColor = RoastedAmber)
+                    }
                     MetricRow("Process Loss / Yield", "${Formatters.formatWeight(report.totalProcessLossGrams)} • ${Formatters.formatPercent(report.packingYieldPercent)}")
+                    if (report.totalPackingVarianceGrams != 0L) {
+                        MetricRow("Unexplained Variance", Formatters.formatWeight(report.totalPackingVarianceGrams), valueColor = RoastedAmber)
+                    }
                     MetricRow("Packaging + Labour Cost", "${Formatters.formatRupees(report.totalPackagingCostPaise)} + ${Formatters.formatRupees(report.totalLabourPackingCostPaise)}")
                     MetricRow("Avg Cost per Packet", Formatters.formatRupees(report.avgPackingCostPerPacketPaise, true))
                 }
@@ -279,7 +376,10 @@ fun ReportsScreen(
             // SECTION F — Sales Analysis
             item {
                 SectionCard("Section F — Sales Analysis") {
-                    MetricRow("Total Packets / Weight Sold", "${report.totalPacketsSold} pkts (${Formatters.formatWeight(report.totalFinishedWeightSoldGrams)})")
+                    MetricRow("Packed Packets / Weight Sold", "${report.totalPacketsSold} pkts (${Formatters.formatWeight(report.totalFinishedWeightSoldGrams)})")
+                    if (report.totalRawSoldGrams > 0L) {
+                        MetricRow("Direct Raw Mungfali Sold", "${Formatters.formatWeight(report.totalRawSoldGrams)} (${Formatters.formatRupees(report.rawTradingStream.netSalesPaise)})")
+                    }
                     MetricRow("Avg Selling Rate / kg", Formatters.formatRupees(report.avgSellingRatePerKgPaise))
                     if (report.salesByProduct.isNotEmpty()) {
                         Spacer(Modifier.height(6.dp))
@@ -313,11 +413,20 @@ fun ReportsScreen(
 
             // SECTION H — Expense Analysis
             item {
-                SectionCard("Section H — Expense Analysis") {
-                    MetricRow("Total Relevant Expenses", Formatters.formatRupees(report.totalRelevantExpensesPaise), highlight = true)
+                SectionCard("Section H — Expense Analysis (Paid vs Unpaid)") {
+                    MetricRow("Total Relevant Expenses (P&L)", Formatters.formatRupees(report.totalRelevantExpensesPaise), highlight = true)
+                    MetricRow("Total Expense Cash/Bank Paid", Formatters.formatRupees(report.totalExpenseCashPaidInPeriodPaise))
+                    if (report.totalUnpaidExpensesPaise > 0L) {
+                        MetricRow("Outstanding Unpaid Expenses", Formatters.formatRupees(report.totalUnpaidExpensesPaise), valueColor = TerracottaRed)
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
                     report.expenseBreakdowns.forEach { e ->
-                        val note = if (e.excludedAlreadyInCost) " (in batch cost)" else " (${Formatters.formatPercent(e.percentOfRelevant)})"
-                        MetricRow(e.category, "${Formatters.formatRupees(e.amountPaise)}$note")
+                        val note = if (e.excludedAlreadyInCost) " (in batch/purchase cost)" else " (${Formatters.formatPercent(e.percentOfRelevant)})"
+                        val payNote = if (e.unpaidPaise > 0L) " • Due ${Formatters.formatRupees(e.unpaidPaise)}" else ""
+                        MetricRow(
+                            "${e.category} [${e.bucket.name.replace('_', ' ')}]",
+                            "${Formatters.formatRupees(e.amountPaise)}$note$payNote"
+                        )
                     }
                 }
             }

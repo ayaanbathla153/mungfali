@@ -5,273 +5,19 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 import kotlin.math.abs
 
-data class PurchaseCalcResult(
-    val grossGrams: Long,
-    val deductionGrams: Long,
-    val acceptedGrams: Long,
-    val ratePerKgPaise: Long,
-    val basicAmountPaise: Long,
-    val additionalCostPaise: Long,
-    val discountPaise: Long,
-    val finalAmountPaise: Long,
-    val landedCostPaise: Long,
-    val landedCostPerKgPaise: Long,
-    val outstandingPaise: Long
-)
-
-data class PackingCalcResult(
-    val rawConsumedGrams: Long,
-    val expectedFinishedGrams: Long,
-    val finishedNetGrams: Long,
-    val wastageGrams: Long,
-    val yieldPercent: Double,
-    val rawMaterialCostPaise: Long,
-    val packagingCostPaise: Long,
-    val labourCostPaise: Long,
-    val otherPackingCostPaise: Long,
-    val totalBatchCostPaise: Long,
-    val costPerPacketPaise: Long,
-    val wastageWarning: String?
-)
-
-data class SaleCalcResult(
-    val totalPackets: Long,
-    val totalWeightGrams: Long,
-    val grossAmountPaise: Long,
-    val discountPaise: Long,
-    val deliveryChargePaise: Long,
-    val netSaleAmountPaise: Long,
-    val taxPaise: Long,
-    val grandTotalPaise: Long,
-    val receivedNowPaise: Long,
-    val outstandingPaise: Long
-)
-
-data class LedgerRow(
-    val id: String,
-    val dateMillis: Long,
-    val particulars: String,
-    val debitPaise: Long,   // Purchase (for Supplier) or Sale (for Retailer)
-    val creditPaise: Long,  // Payment or Return
-    val runningBalancePaise: Long,
-    val entryType: String,
-    val linkedRecordId: String
-)
-
-data class SupplierSummary(
-    val supplier: PartyRecord,
-    val purchaseCount: Int,
-    val totalPurchasedGrams: Long,
-    val totalPurchaseValuePaise: Long,
-    val avgRatePerKgPaise: Long,
-    val additionalExpensesPaise: Long,
-    val totalPaidPaise: Long,
-    val totalReturnsPaise: Long,
-    val currentPayablePaise: Long,
-    val oldestPendingDateMillis: Long?,
-    val lastPaymentDateMillis: Long?,
-    val ledgerRows: List<LedgerRow>
-)
-
-data class RetailerSummary(
-    val retailer: PartyRecord,
-    val saleCount: Int,
-    val totalPacketsSold: Long,
-    val totalWeightSoldGrams: Long,
-    val totalSalesValuePaise: Long,
-    val totalDiscountsPaise: Long,
-    val totalReturnsPaise: Long,
-    val avgSellingRatePerKgPaise: Long,
-    val totalReceivedPaise: Long,
-    val currentReceivablePaise: Long,
-    val grossProfitContributionPaise: Long,
-    val oldestPendingDateMillis: Long?,
-    val lastReceiptDateMillis: Long?,
-    val ledgerRows: List<LedgerRow>
-)
-
-data class RawStockSummary(
-    val openingGrams: Long,
-    val purchasedGrams: Long,
-    val consumedInPackingGrams: Long,
-    val purchaseReturnsGrams: Long,
-    val adjustmentsGrams: Long,
-    val availableGrams: Long,
-    val valuationPaise: Long,
-    val avgCostPerKgPaise: Long
-)
-
-data class FinishedProductStock(
-    val product: ProductRecord,
-    val openingPackets: Long,
-    val producedPackets: Long,
-    val soldPackets: Long,
-    val salesReturnPackets: Long,
-    val adjustmentPackets: Long,
-    val availablePackets: Long,
-    val availableWeightGrams: Long,
-    val valuationPaise: Long,
-    val avgCostPerPacketPaise: Long
-)
-
-data class CashBankEstimate(
-    val cashBalancePaise: Long,
-    val bankBalancePaise: Long,
-    val cashReceivedPaise: Long,
-    val cashPaidPaise: Long,
-    val bankReceivedPaise: Long,
-    val bankPaidPaise: Long,
-    val ownerCapitalInPaise: Long,
-    val ownerWithdrawalsPaise: Long
-)
-
-data class HomeDashboardMetrics(
-    val todaySalesPaise: Long,
-    val todayPurchasesPaise: Long,
-    val totalReceivableFromRetailersPaise: Long,
-    val totalPayableToSuppliersPaise: Long,
-    val availableRawGrams: Long,
-    val availableFinishedPackets: Long,
-    val availableFinishedGrams: Long,
-    val todayProfitEstimatePaise: Long,
-    val todayCogsPaise: Long,
-    val todayExpensesPaise: Long
-)
-
-data class MonthlyBreakdown(
-    val monthLabel: String,
-    val quantityGrams: Long,
-    val packets: Long,
-    val valuePaise: Long
-)
-
-data class ProductSalesBreakdown(
-    val productId: String,
-    val productName: String,
-    val packetWeightGrams: Long,
-    val packetsSold: Long,
-    val weightSoldGrams: Long,
-    val salesValuePaise: Long,
-    val cogsPaise: Long,
-    val grossMarginPaise: Long,
-    val marginPercent: Double
-)
-
-data class PackingProductBreakdown(
-    val productId: String,
-    val productName: String,
-    val packetWeightGrams: Long,
-    val packetsProduced: Long,
-    val finishedGrams: Long,
-    val totalCostPaise: Long
-)
-
-data class ExpenseCategoryBreakdown(
-    val category: String,
-    val bucket: ExpenseBucket,
-    val amountPaise: Long,
-    val percentOfRelevant: Double,
-    val excludedAlreadyInCost: Boolean
-)
-
-data class ReportWarning(
-    val severity: String, // "HIGH", "MEDIUM", "INFO"
-    val code: String,
-    val title: String,
-    val detail: String
-)
-
-data class SeasonFinalReport(
-    val startDateMillis: Long,
-    val endDateMillis: Long,
-    val costingMethod: CostingMethod,
-    // Section A - Business Summary
-    val totalSuppliers: Int,
-    val totalRetailers: Int,
-    val totalRawPurchasedGrams: Long,
-    val totalRawPackedGrams: Long,
-    val totalFinishedWeightSoldGrams: Long,
-    val totalGrossSalesPaise: Long,
-    val totalSalesReturnsPaise: Long,
-    val totalSalesDiscountsPaise: Long,
-    val totalSalesTaxPaise: Long,
-    val totalNetSalesPaise: Long,
-    val totalPurchaseValuePaise: Long,
-    val totalLandedPurchaseCostPaise: Long,
-    val totalRetailerReceiptsPaise: Long,
-    val totalSupplierPaymentsPaise: Long,
-    val totalOutstandingReceivablesPaise: Long,
-    val totalOutstandingPayablesPaise: Long,
-    val closingRawStock: RawStockSummary,
-    val closingFinishedStock: List<FinishedProductStock>,
-    val totalClosingFinishedPackets: Long,
-    val totalClosingFinishedValuePaise: Long,
-    // Section B & C - Party Analysis
-    val supplierSummaries: List<SupplierSummary>,
-    val retailerSummaries: List<RetailerSummary>,
-    // Section D - Purchase Analysis
-    val avgPurchaseRatePerKgPaise: Long,
-    val minPurchaseRatePerKgPaise: Long,
-    val maxPurchaseRatePerKgPaise: Long,
-    val totalPurchaseAdditionalCostsPaise: Long,
-    val totalPurchaseReturnsPaise: Long,
-    val purchasesByMonth: List<MonthlyBreakdown>,
-    // Section E - Packing Analysis
-    val totalPacketsProduced: Long,
-    val totalFinishedProducedGrams: Long,
-    val totalPackagingCostPaise: Long,
-    val totalLabourPackingCostPaise: Long,
-    val avgPackingCostPerPacketPaise: Long,
-    val totalProcessLossGrams: Long,
-    val packingYieldPercent: Double,
-    val packingByProduct: List<PackingProductBreakdown>,
-    // Section F - Sales Analysis
-    val totalPacketsSold: Long,
-    val avgSellingRatePerKgPaise: Long,
-    val salesByProduct: List<ProductSalesBreakdown>,
-    val salesByMonth: List<MonthlyBreakdown>,
-    // Section H - Expense Analysis
-    val expenseBreakdowns: List<ExpenseCategoryBreakdown>,
-    val directPurchaseExpensesPaise: Long,
-    val packingExpensesPaise: Long,
-    val sellingDistributionExpensesPaise: Long,
-    val operatingExpensesPaise: Long,
-    val otherExpensesPaise: Long,
-    val totalRelevantExpensesPaise: Long,
-    // Section I - Profitability
-    val cogsPaise: Long,
-    val grossProfitPaise: Long,
-    val grossMarginPercent: Double,
-    val netProfitBeforeTaxPaise: Long,
-    val netMarginPercent: Double,
-    val cashCollectedInPeriodPaise: Long,
-    val cashBankEstimate: CashBankEstimate,
-    // Section J - Pending Amounts
-    val pendingSuppliers: List<SupplierSummary>,
-    val pendingRetailers: List<RetailerSummary>,
-    val overdueDaysThreshold: Long,
-    // Section K - Warnings & Insights
-    val warnings: List<ReportWarning>
-)
-
-private data class RawLotLayer(
-    val lotId: String,
-    val dateMillis: Long,
-    var remainingGrams: Long,
-    val costPerGramPaise: BigDecimal
-)
-
-private data class FinishedLotLayer(
-    val batchId: String,
-    val productId: String,
-    val dateMillis: Long,
-    var remainingPackets: Long,
-    val costPerPacketPaise: BigDecimal
-)
-
 /**
  * Deterministic, paise-exact and gram-exact financial accounting engine for Mungfali Khata.
- * Never double-counts inventory purchases or batch-embedded costs as operating expenses.
+ *
+ * Key Accounting Invariants:
+ * 1. P&L Expense Deduplication: Expenses marked includedInBatchCost=true are excluded from P&L
+ *    operating expenses so costs embedded in purchases/packing are never double-counted.
+ * 2. Cash/Bank Accuracy: Every actual posted PaymentRecord and ExpensePaymentRecord affects
+ *    its explicit account (CASH, BANK, or OTHER) regardless of includedInBatchCost. Unpaid
+ *    expenses never reduce cash/bank; partially paid expenses reduce cash/bank only by actual
+ *    posted ExpensePaymentRecord outflows.
+ * 3. Capital, Withdrawals & Cash<->Bank Transfers: Affect cash/bank balances with ZERO P&L effect.
+ * 4. Dual Revenue Streams: Raw mungfali direct trading and packed product sales are tracked
+ *    separately (revenue, returns, FIFO/Weighted-Avg COGS, gross margin) and combined cleanly.
  */
 object AccountingEngine {
 
@@ -282,7 +28,8 @@ object AccountingEngine {
         rateBasis: RateBasis,
         additionalCostPaise: Long,
         discountPaise: Long,
-        paidNowPaise: Long
+        paidNowPaise: Long,
+        additionalCostPaidSeparately: Boolean = false
     ): PurchaseCalcResult {
         val safeGross = maxOf(0L, grossGrams)
         val safeDeduction = deductionGrams.coerceIn(0L, safeGross)
@@ -299,8 +46,14 @@ object AccountingEngine {
             .longValueExact()
         val safeAdditional = maxOf(0L, additionalCostPaise)
         val safeDiscount = maxOf(0L, discountPaise)
-        val finalAmountPaise = maxOf(0L, basicAmountPaise + safeAdditional - safeDiscount)
-        val landedCostPaise = finalAmountPaise
+        // If transport/loading is paid separately (e.g., to a third-party transporter), supplier payable excludes it,
+        // while landed inventory cost ALWAYS includes it for accurate raw stock valuation.
+        val finalAmountPaise = if (additionalCostPaidSeparately) {
+            maxOf(0L, basicAmountPaise - safeDiscount)
+        } else {
+            maxOf(0L, basicAmountPaise + safeAdditional - safeDiscount)
+        }
+        val landedCostPaise = maxOf(0L, basicAmountPaise + safeAdditional - safeDiscount)
         val landedPerKg = if (acceptedGrams > 0L) {
             BigDecimal(landedCostPaise).multiply(BigDecimal(1000))
                 .divide(BigDecimal(acceptedGrams), 0, RoundingMode.HALF_UP)
@@ -314,6 +67,7 @@ object AccountingEngine {
             ratePerKgPaise = ratePerKgPaise,
             basicAmountPaise = basicAmountPaise,
             additionalCostPaise = safeAdditional,
+            additionalCostPaidSeparately = additionalCostPaidSeparately,
             discountPaise = safeDiscount,
             finalAmountPaise = finalAmountPaise,
             landedCostPaise = landedCostPaise,
@@ -347,6 +101,9 @@ object AccountingEngine {
         val safeReceived = maxOf(0L, receivedNowPaise)
         val outstanding = maxOf(0L, grandTotalPaise - safeReceived)
         return SaleCalcResult(
+            saleType = SaleType.PACKED,
+            rawQuantityGrams = 0L,
+            rawRatePerKgPaise = 0L,
             totalPackets = totalPackets,
             totalWeightGrams = totalWeightGrams,
             grossAmountPaise = grossAmountPaise,
@@ -360,8 +117,59 @@ object AccountingEngine {
         )
     }
 
+    fun calculateRawSale(
+        rawQuantityGrams: Long,
+        rateInputPaise: Long,
+        rateBasis: RateBasis,
+        discountPaise: Long,
+        deliveryChargePaise: Long,
+        gstEnabled: Boolean,
+        gstBasisPoints: Long,
+        receivedNowPaise: Long
+    ): SaleCalcResult {
+        val safeGrams = maxOf(0L, rawQuantityGrams)
+        val ratePerKgPaise = when (rateBasis) {
+            RateBasis.PER_KG -> maxOf(0L, rateInputPaise)
+            RateBasis.PER_QUINTAL -> BigDecimal(maxOf(0L, rateInputPaise))
+                .divide(BigDecimal(100), 0, RoundingMode.HALF_UP)
+                .longValueExact()
+        }
+        val grossAmountPaise = BigDecimal(safeGrams)
+            .multiply(BigDecimal(ratePerKgPaise))
+            .divide(BigDecimal(1000), 0, RoundingMode.HALF_UP)
+            .longValueExact()
+        val safeDiscount = discountPaise.coerceIn(0L, grossAmountPaise)
+        val safeDelivery = maxOf(0L, deliveryChargePaise)
+        val taxableBase = maxOf(0L, grossAmountPaise - safeDiscount)
+        val taxPaise = if (gstEnabled && gstBasisPoints > 0L) {
+            BigDecimal(taxableBase)
+                .multiply(BigDecimal(gstBasisPoints))
+                .divide(BigDecimal(10_000), 0, RoundingMode.HALF_UP)
+                .longValueExact()
+        } else 0L
+        val netSaleAmountPaise = taxableBase + safeDelivery
+        val grandTotalPaise = netSaleAmountPaise + taxPaise
+        val safeReceived = maxOf(0L, receivedNowPaise)
+        val outstanding = maxOf(0L, grandTotalPaise - safeReceived)
+        return SaleCalcResult(
+            saleType = SaleType.RAW,
+            rawQuantityGrams = safeGrams,
+            rawRatePerKgPaise = ratePerKgPaise,
+            totalPackets = 0L,
+            totalWeightGrams = safeGrams,
+            grossAmountPaise = grossAmountPaise,
+            discountPaise = safeDiscount,
+            deliveryChargePaise = safeDelivery,
+            netSaleAmountPaise = netSaleAmountPaise,
+            taxPaise = taxPaise,
+            grandTotalPaise = grandTotalPaise,
+            receivedNowPaise = safeReceived,
+            outstandingPaise = outstanding
+        )
+    }
+
     /**
-     * Estimates raw material FIFO/Weighted-Average cost for a proposed packing batch.
+     * Backward-compatible single-variant packing estimation wrapper.
      */
     fun estimatePackingBatch(
         business: Business,
@@ -376,54 +184,193 @@ object AccountingEngine {
         packagingCostPaise: Long,
         labourCostPaise: Long,
         otherPackingCostPaise: Long,
-        selectedLotPurchaseId: String? = null
+        selectedLotPurchaseId: String? = null,
+        sales: List<SaleRecord> = emptyList()
     ): PackingCalcResult {
-        val expectedFinished = maxOf(0L, packetsProduced) * maxOf(0L, product.packetWeightGrams)
-        val finishedNet = actualFinishedGrams?.takeIf { it > 0L } ?: expectedFinished
-        val wastage = rawConsumedGrams - finishedNet
-        val yieldPct = if (rawConsumedGrams > 0L) (finishedNet.toDouble() * 100.0) / rawConsumedGrams.toDouble() else 0.0
-
-        val rawLayers = buildRemainingRawLayers(business, purchases, packingBatches, returns, movements)
-        val method = CostingMethod.fromRaw(business.costingMethod)
-
-        val rawMaterialCostPaise = consumeRawCost(
-            layers = rawLayers,
-            consumeGrams = rawConsumedGrams,
-            method = method,
-            preferredLotId = selectedLotPurchaseId
-        )
-
-        val totalBatchCost = rawMaterialCostPaise + maxOf(0L, packagingCostPaise) +
-            maxOf(0L, labourCostPaise) + maxOf(0L, otherPackingCostPaise)
-        val costPerPacket = if (packetsProduced > 0L) {
-            BigDecimal(totalBatchCost).divide(BigDecimal(packetsProduced), 0, RoundingMode.HALF_UP).longValueExact()
-        } else 0L
-
-        val warning = when {
-            wastage < 0L -> "Output weight (${Formatters.formatWeight(finishedNet)}) exceeds raw consumed (${Formatters.formatWeight(rawConsumedGrams)}). Verify weights before saving."
-            rawConsumedGrams > 0L && (wastage.toDouble() / rawConsumedGrams.toDouble()) > 0.15 ->
-                "High process loss (${Formatters.formatPercent((wastage.toDouble() * 100.0) / rawConsumedGrams)}). Confirm before saving."
-            else -> null
-        }
-
-        return PackingCalcResult(
-            rawConsumedGrams = rawConsumedGrams,
-            expectedFinishedGrams = expectedFinished,
-            finishedNetGrams = finishedNet,
-            wastageGrams = wastage,
-            yieldPercent = yieldPct,
-            rawMaterialCostPaise = rawMaterialCostPaise,
-            packagingCostPaise = maxOf(0L, packagingCostPaise),
-            labourCostPaise = maxOf(0L, labourCostPaise),
-            otherPackingCostPaise = maxOf(0L, otherPackingCostPaise),
-            totalBatchCostPaise = totalBatchCost,
-            costPerPacketPaise = costPerPacket,
-            wastageWarning = warning
+        return estimateSmartPackingBatch(
+            business = business,
+            purchases = purchases,
+            packingBatches = packingBatches,
+            sales = sales,
+            returns = returns,
+            movements = movements,
+            grossIssuedRawGrams = rawConsumedGrams,
+            recoverableUnusedRawGrams = 0L,
+            spillageLossGrams = 0L,
+            otherLossGrams = 0L,
+            variantInputs = listOf(
+                PackingVariantInput(
+                    product = product,
+                    packetsProduced = packetsProduced,
+                    defectivePackets = 0L,
+                    packagingCostOverridePaise = packagingCostPaise
+                )
+            ),
+            actualFinishedGramsOverride = actualFinishedGrams,
+            labourCostPaise = labourCostPaise,
+            otherPackingCostPaise = otherPackingCostPaise,
+            selectedLotPurchaseId = selectedLotPurchaseId
         )
     }
 
     /**
-     * Estimates FIFO / Weighted-Average COGS for proposed sale line items.
+     * Smart Multi-Variant Packing Batch calculation:
+     * - Deducts recoverable unused raw material returned to raw stock from gross issued raw.
+     * - Auto-calculates expected raw grams across all output variants.
+     * - Tracks spillage loss, other loss, defective packets, and unexplained variance.
+     * - Allocates raw material + labour + other packing costs proportionally across output variants by finished weight,
+     *   plus each variant's specific packaging material cost.
+     */
+    fun estimateSmartPackingBatch(
+        business: Business,
+        purchases: List<PurchaseRecord>,
+        packingBatches: List<PackingBatchRecord>,
+        sales: List<SaleRecord>,
+        returns: List<ReturnRecord>,
+        movements: List<InventoryMovementRecord>,
+        grossIssuedRawGrams: Long,
+        recoverableUnusedRawGrams: Long,
+        spillageLossGrams: Long,
+        otherLossGrams: Long,
+        variantInputs: List<PackingVariantInput>,
+        actualFinishedGramsOverride: Long? = null,
+        labourCostPaise: Long,
+        otherPackingCostPaise: Long,
+        selectedLotPurchaseId: String? = null
+    ): PackingCalcResult {
+        val validInputs = variantInputs.filter { it.packetsProduced > 0L || it.defectivePackets > 0L }
+        val safeGrossIssued = maxOf(0L, grossIssuedRawGrams)
+        val safeRecoverable = recoverableUnusedRawGrams.coerceIn(0L, safeGrossIssued)
+        val netRawConsumed = maxOf(0L, safeGrossIssued - safeRecoverable)
+        val safeSpillage = maxOf(0L, spillageLossGrams)
+        val safeOtherLoss = maxOf(0L, otherLossGrams)
+
+        val expectedRaw = validInputs.sumOf { maxOf(0L, it.packetsProduced) * maxOf(0L, it.product.packetWeightGrams) }
+        val finishedNet = actualFinishedGramsOverride?.takeIf { it > 0L } ?: expectedRaw
+        val totalGoodPackets = validInputs.sumOf { maxOf(0L, it.packetsProduced) }
+        val totalDefectivePackets = validInputs.sumOf { maxOf(0L, it.defectivePackets) }
+
+        val extraRawUsage = maxOf(0L, netRawConsumed - expectedRaw)
+        val wastage = netRawConsumed - finishedNet
+        val variance = netRawConsumed - finishedNet - safeSpillage - safeOtherLoss
+        val yieldPct = if (netRawConsumed > 0L) (finishedNet.toDouble() * 100.0) / netRawConsumed.toDouble() else 0.0
+
+        val rawLayers = InventoryCostingEngine.buildRemainingRawLayers(
+            business = business,
+            purchases = purchases,
+            packingBatches = packingBatches,
+            sales = sales,
+            returns = returns,
+            movements = movements
+        )
+        val method = CostingMethod.fromRaw(business.costingMethod)
+        val rawMaterialCostPaise = InventoryCostingEngine.consumeRawCost(
+            layers = rawLayers,
+            consumeGrams = netRawConsumed,
+            method = method,
+            preferredLotId = selectedLotPurchaseId
+        )
+
+        val safeLabour = maxOf(0L, labourCostPaise)
+        val safeOtherPack = maxOf(0L, otherPackingCostPaise)
+
+        val variantPackagingCosts = validInputs.map { inp ->
+            val totalPktsIncludingDefective = maxOf(0L, inp.packetsProduced) + maxOf(0L, inp.defectivePackets)
+            inp.packagingCostOverridePaise ?: (totalPktsIncludingDefective * maxOf(0L, inp.product.packagingCostPerPacketPaise))
+        }
+        val totalPackagingCost = variantPackagingCosts.sum()
+        val totalSharedPool = rawMaterialCostPaise + safeLabour + safeOtherPack
+        val totalBatchCost = totalSharedPool + totalPackagingCost
+
+        val totalVariantGoodWeight = validInputs.sumOf { maxOf(0L, it.packetsProduced) * maxOf(0L, it.product.packetWeightGrams) }
+        var remainingRawCost = rawMaterialCostPaise
+        var remainingSharedCost = totalSharedPool
+
+        val variantLines = validInputs.mapIndexed { idx, inp ->
+            val wt = maxOf(0L, inp.packetsProduced) * maxOf(0L, inp.product.packetWeightGrams)
+            val pkgCost = variantPackagingCosts[idx]
+            val isLast = idx == validInputs.lastIndex
+            val allocRaw = if (totalVariantGoodWeight <= 0L) {
+                0L
+            } else if (isLast) {
+                remainingRawCost
+            } else {
+                val share = BigDecimal(rawMaterialCostPaise).multiply(BigDecimal(wt))
+                    .divide(BigDecimal(totalVariantGoodWeight), 0, RoundingMode.HALF_UP).longValueExact()
+                remainingRawCost -= share
+                share
+            }
+            val allocShared = if (totalVariantGoodWeight <= 0L) {
+                0L
+            } else if (isLast) {
+                remainingSharedCost
+            } else {
+                val share = BigDecimal(totalSharedPool).multiply(BigDecimal(wt))
+                    .divide(BigDecimal(totalVariantGoodWeight), 0, RoundingMode.HALF_UP).longValueExact()
+                remainingSharedCost -= share
+                share
+            }
+            val allocTotal = allocShared + pkgCost
+            val unitCost = if (inp.packetsProduced > 0L) {
+                BigDecimal(allocTotal).divide(BigDecimal(inp.packetsProduced), 0, RoundingMode.HALF_UP).longValueExact()
+            } else 0L
+            PackingVariantLine(
+                productId = inp.product.id,
+                productName = inp.product.name,
+                packetWeightGrams = inp.product.packetWeightGrams,
+                packetsProduced = inp.packetsProduced,
+                defectivePackets = inp.defectivePackets,
+                expectedRawGrams = wt,
+                packagingCostPaise = pkgCost,
+                allocatedRawCostPaise = allocRaw,
+                allocatedTotalCostPaise = allocTotal,
+                costPerPacketPaise = unitCost
+            )
+        }
+
+        val avgCostPerPacket = if (totalGoodPackets > 0L) {
+            BigDecimal(totalBatchCost).divide(BigDecimal(totalGoodPackets), 0, RoundingMode.HALF_UP).longValueExact()
+        } else 0L
+
+        val varianceThresholdGrams = maxOf(500L, (netRawConsumed * 2L) / 100L) // >2% or >500g unexplained variance
+        val requiresReason = abs(variance) > varianceThresholdGrams
+
+        val warning = when {
+            wastage < 0L -> "Finished weight (${Formatters.formatWeight(finishedNet)}) exceeds net raw consumed (${Formatters.formatWeight(netRawConsumed)}). Verify weights."
+            netRawConsumed > 0L && (wastage.toDouble() / netRawConsumed.toDouble()) > 0.15 ->
+                "High process loss (${Formatters.formatPercent((wastage.toDouble() * 100.0) / netRawConsumed)}). Confirm before saving."
+            requiresReason -> "Unexplained raw weight variance of ${Formatters.formatWeight(variance)}. Please enter a variance reason."
+            else -> null
+        }
+
+        return PackingCalcResult(
+            grossIssuedRawGrams = safeGrossIssued,
+            recoverableUnusedRawGrams = safeRecoverable,
+            rawConsumedGrams = netRawConsumed,
+            expectedRawGrams = expectedRaw,
+            extraRawUsageGrams = extraRawUsage,
+            expectedFinishedGrams = expectedRaw,
+            finishedNetGrams = finishedNet,
+            spillageLossGrams = safeSpillage,
+            otherLossGrams = safeOtherLoss,
+            wastageGrams = wastage,
+            varianceGrams = variance,
+            defectivePacketsTotal = totalDefectivePackets,
+            yieldPercent = yieldPct,
+            rawMaterialCostPaise = rawMaterialCostPaise,
+            packagingCostPaise = totalPackagingCost,
+            labourCostPaise = safeLabour,
+            otherPackingCostPaise = safeOtherPack,
+            totalBatchCostPaise = totalBatchCost,
+            costPerPacketPaise = avgCostPerPacket,
+            variants = variantLines,
+            wastageWarning = warning,
+            requiresVarianceReason = requiresReason
+        )
+    }
+
+    /**
+     * Estimates FIFO / Weighted-Average COGS for proposed packed sale line items.
      */
     fun estimateSaleCogs(
         business: Business,
@@ -435,10 +382,17 @@ object AccountingEngine {
         proposedItems: List<SaleLineItem>
     ): List<SaleLineItem> {
         val method = CostingMethod.fromRaw(business.costingMethod)
-        val layersByProduct = buildRemainingFinishedLayers(products, packingBatches, sales, returns, movements)
+        val layersByProduct = InventoryCostingEngine.buildRemainingFinishedLayers(
+            products = products,
+            packingBatches = packingBatches,
+            sales = sales,
+            returns = returns,
+            movements = movements,
+            costingMethod = method
+        )
         return proposedItems.map { item ->
             val layers = layersByProduct[item.productId]?.map { it.copy() }?.toMutableList() ?: mutableListOf()
-            val cogs = consumeFinishedCost(layers, item.packets, method)
+            val cogs = InventoryCostingEngine.consumeFinishedCost(layers, item.packets, method)
             item.copy(
                 lineTotalPaise = item.packets * item.ratePerPacketPaise,
                 lineCogsPaise = cogs
@@ -446,231 +400,29 @@ object AccountingEngine {
         }
     }
 
-    private fun buildRemainingRawLayers(
+    /**
+     * Estimates FIFO / Weighted-Average COGS for a proposed direct Raw Mungfali sale.
+     */
+    fun estimateRawSaleCogs(
         business: Business,
         purchases: List<PurchaseRecord>,
         packingBatches: List<PackingBatchRecord>,
-        returns: List<ReturnRecord>,
-        movements: List<InventoryMovementRecord>
-    ): MutableList<RawLotLayer> {
-        val layers = mutableListOf<RawLotLayer>()
-        if (business.openingRawStockGrams > 0L) {
-            val unitCost = BigDecimal(business.openingRawStockValuePaise)
-                .divide(BigDecimal(business.openingRawStockGrams), 6, RoundingMode.HALF_UP)
-            layers.add(RawLotLayer("OPENING_RAW", 0L, business.openingRawStockGrams, unitCost))
-        }
-        val activePurchases = purchases
-            .filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && it.acceptedGrams > 0L }
-            .sortedBy { it.dateMillis }
-        for (p in activePurchases) {
-            val unitCost = BigDecimal(p.landedCostPaise)
-                .divide(BigDecimal(p.acceptedGrams), 6, RoundingMode.HALF_UP)
-            layers.add(RawLotLayer(p.id, p.dateMillis, p.acceptedGrams, unitCost))
-        }
-        // Apply stock adjustments (+ or -)
-        val manualAdjustments = movements
-            .filter { StockType.fromRaw(it.stockType) == StockType.RAW && MovementType.fromRaw(it.movementType) == MovementType.STOCK_ADJUSTMENT }
-            .sortedBy { it.dateMillis }
-        for (adj in manualAdjustments) {
-            if (adj.quantityGramsDelta > 0L) {
-                val unitCost = if (adj.costPaise > 0L) {
-                    BigDecimal(adj.costPaise).divide(BigDecimal(adj.quantityGramsDelta), 6, RoundingMode.HALF_UP)
-                } else weightedAvgRawCostPerGram(layers)
-                layers.add(RawLotLayer(adj.id, adj.dateMillis, adj.quantityGramsDelta, unitCost))
-            } else if (adj.quantityGramsDelta < 0L) {
-                consumeRawFromLayersMutating(layers, abs(adj.quantityGramsDelta), null)
-            }
-        }
-        // Apply purchase returns
-        val activePurchaseReturns = returns
-            .filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && ReturnType.fromRaw(it.returnType) == ReturnType.PURCHASE_RETURN }
-            .sortedBy { it.dateMillis }
-        for (ret in activePurchaseReturns) {
-            if (ret.quantityGrams > 0L) {
-                consumeRawFromLayersMutating(layers, ret.quantityGrams, ret.linkedRecordId.ifBlank { null })
-            }
-        }
-        // Apply existing packing batches
-        val activeBatches = packingBatches
-            .filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && it.rawConsumedGrams > 0L }
-            .sortedBy { it.dateMillis }
-        for (b in activeBatches) {
-            consumeRawFromLayersMutating(layers, b.rawConsumedGrams, b.rawLotPurchaseId.ifBlank { null })
-        }
-        return layers
-    }
-
-    private fun weightedAvgRawCostPerGram(layers: List<RawLotLayer>): BigDecimal {
-        val totalGrams = layers.sumOf { maxOf(0L, it.remainingGrams) }
-        if (totalGrams <= 0L) return BigDecimal.ZERO
-        var totalCost = BigDecimal.ZERO
-        for (l in layers) {
-            if (l.remainingGrams > 0L) {
-                totalCost = totalCost.add(l.costPerGramPaise.multiply(BigDecimal(l.remainingGrams)))
-            }
-        }
-        return totalCost.divide(BigDecimal(totalGrams), 6, RoundingMode.HALF_UP)
-    }
-
-    private fun consumeRawCost(
-        layers: MutableList<RawLotLayer>,
-        consumeGrams: Long,
-        method: CostingMethod,
-        preferredLotId: String?
-    ): Long {
-        if (consumeGrams <= 0L || layers.isEmpty()) return 0L
-        return if (method == CostingMethod.WEIGHTED_AVG && preferredLotId.isNullOrBlank()) {
-            val avg = weightedAvgRawCostPerGram(layers)
-            avg.multiply(BigDecimal(consumeGrams)).setScale(0, RoundingMode.HALF_UP).longValueExact()
-        } else {
-            consumeRawFromLayersMutating(layers, consumeGrams, preferredLotId)
-        }
-    }
-
-    private fun consumeRawFromLayersMutating(
-        layers: MutableList<RawLotLayer>,
-        consumeGrams: Long,
-        preferredLotId: String?
-    ): Long {
-        var remaining = consumeGrams
-        var totalCost = BigDecimal.ZERO
-        val fallbackAvg = weightedAvgRawCostPerGram(layers)
-
-        if (!preferredLotId.isNullOrBlank()) {
-            val lot = layers.firstOrNull { it.lotId == preferredLotId && it.remainingGrams > 0L }
-            if (lot != null) {
-                val take = minOf(remaining, lot.remainingGrams)
-                lot.remainingGrams -= take
-                remaining -= take
-                totalCost = totalCost.add(lot.costPerGramPaise.multiply(BigDecimal(take)))
-            }
-        }
-        for (layer in layers) {
-            if (remaining <= 0L) break
-            if (layer.remainingGrams <= 0L) continue
-            val take = minOf(remaining, layer.remainingGrams)
-            layer.remainingGrams -= take
-            remaining -= take
-            totalCost = totalCost.add(layer.costPerGramPaise.multiply(BigDecimal(take)))
-        }
-        if (remaining > 0L && fallbackAvg > BigDecimal.ZERO) {
-            totalCost = totalCost.add(fallbackAvg.multiply(BigDecimal(remaining)))
-        }
-        return totalCost.setScale(0, RoundingMode.HALF_UP).longValueExact()
-    }
-
-    private fun buildRemainingFinishedLayers(
-        products: List<ProductRecord>,
-        packingBatches: List<PackingBatchRecord>,
         sales: List<SaleRecord>,
         returns: List<ReturnRecord>,
-        movements: List<InventoryMovementRecord>
-    ): Map<String, MutableList<FinishedLotLayer>> {
-        val map = mutableMapOf<String, MutableList<FinishedLotLayer>>()
-        for (p in products) {
-            val list = map.getOrPut(p.id) { mutableListOf() }
-            if (p.openingPackets > 0L) {
-                list.add(
-                    FinishedLotLayer(
-                        batchId = "OPENING_${p.id}",
-                        productId = p.id,
-                        dateMillis = 0L,
-                        remainingPackets = p.openingPackets,
-                        costPerPacketPaise = BigDecimal(p.openingCostPerPacketPaise)
-                    )
-                )
-            }
-        }
-        val activeBatches = packingBatches
-            .filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && it.packetsProduced > 0L }
-            .sortedBy { it.dateMillis }
-        for (b in activeBatches) {
-            val list = map.getOrPut(b.productId) { mutableListOf() }
-            val unitCost = BigDecimal(b.totalBatchCostPaise)
-                .divide(BigDecimal(b.packetsProduced), 4, RoundingMode.HALF_UP)
-            list.add(FinishedLotLayer(b.id, b.productId, b.dateMillis, b.packetsProduced, unitCost))
-        }
-        // Sales returns restore packets
-        val activeSaleReturns = returns
-            .filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && ReturnType.fromRaw(it.returnType) == ReturnType.SALE_RETURN && it.packets > 0L }
-            .sortedBy { it.dateMillis }
-        for (ret in activeSaleReturns) {
-            val list = map.getOrPut(ret.productId) { mutableListOf() }
-            val avg = weightedAvgFinishedCostPerPacket(list)
-            list.add(FinishedLotLayer(ret.id, ret.productId, ret.dateMillis, ret.packets, avg))
-        }
-        // Manual finished stock adjustments
-        val adjustments = movements
-            .filter { StockType.fromRaw(it.stockType) == StockType.FINISHED && MovementType.fromRaw(it.movementType) == MovementType.STOCK_ADJUSTMENT }
-            .sortedBy { it.dateMillis }
-        for (adj in adjustments) {
-            val list = map.getOrPut(adj.productId) { mutableListOf() }
-            if (adj.packetsDelta > 0L) {
-                val unitCost = if (adj.costPaise > 0L) {
-                    BigDecimal(adj.costPaise).divide(BigDecimal(adj.packetsDelta), 4, RoundingMode.HALF_UP)
-                } else weightedAvgFinishedCostPerPacket(list)
-                list.add(FinishedLotLayer(adj.id, adj.productId, adj.dateMillis, adj.packetsDelta, unitCost))
-            } else if (adj.packetsDelta < 0L) {
-                consumeFinishedCost(list, abs(adj.packetsDelta), CostingMethod.FIFO)
-            }
-        }
-        // Consume existing sales
-        val activeSales = sales
-            .filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED }
-            .sortedBy { it.dateMillis }
-        for (s in activeSales) {
-            for (item in s.items) {
-                val list = map.getOrPut(item.productId) { mutableListOf() }
-                consumeFinishedCost(list, item.packets, CostingMethod.FIFO)
-            }
-        }
-        return map
-    }
-
-    private fun weightedAvgFinishedCostPerPacket(layers: List<FinishedLotLayer>): BigDecimal {
-        val totalPackets = layers.sumOf { maxOf(0L, it.remainingPackets) }
-        if (totalPackets <= 0L) return BigDecimal.ZERO
-        var totalCost = BigDecimal.ZERO
-        for (l in layers) {
-            if (l.remainingPackets > 0L) {
-                totalCost = totalCost.add(l.costPerPacketPaise.multiply(BigDecimal(l.remainingPackets)))
-            }
-        }
-        return totalCost.divide(BigDecimal(totalPackets), 4, RoundingMode.HALF_UP)
-    }
-
-    private fun consumeFinishedCost(
-        layers: MutableList<FinishedLotLayer>,
-        packets: Long,
-        method: CostingMethod
+        movements: List<InventoryMovementRecord>,
+        rawQuantityGrams: Long
     ): Long {
-        if (packets <= 0L || layers.isEmpty()) return 0L
-        if (method == CostingMethod.WEIGHTED_AVG) {
-            val avg = weightedAvgFinishedCostPerPacket(layers)
-            var rem = packets
-            for (l in layers) {
-                if (rem <= 0L) break
-                val take = minOf(rem, l.remainingPackets)
-                l.remainingPackets -= take
-                rem -= take
-            }
-            return avg.multiply(BigDecimal(packets)).setScale(0, RoundingMode.HALF_UP).longValueExact()
-        }
-        var rem = packets
-        var totalCost = BigDecimal.ZERO
-        val fallbackAvg = weightedAvgFinishedCostPerPacket(layers)
-        for (l in layers) {
-            if (rem <= 0L) break
-            if (l.remainingPackets <= 0L) continue
-            val take = minOf(rem, l.remainingPackets)
-            l.remainingPackets -= take
-            rem -= take
-            totalCost = totalCost.add(l.costPerPacketPaise.multiply(BigDecimal(take)))
-        }
-        if (rem > 0L && fallbackAvg > BigDecimal.ZERO) {
-            totalCost = totalCost.add(fallbackAvg.multiply(BigDecimal(rem)))
-        }
-        return totalCost.setScale(0, RoundingMode.HALF_UP).longValueExact()
+        if (rawQuantityGrams <= 0L) return 0L
+        val method = CostingMethod.fromRaw(business.costingMethod)
+        val layers = InventoryCostingEngine.buildRemainingRawLayers(
+            business = business,
+            purchases = purchases,
+            packingBatches = packingBatches,
+            sales = sales,
+            returns = returns,
+            movements = movements
+        )
+        return InventoryCostingEngine.consumeRawCost(layers, rawQuantityGrams, method, null)
     }
 
     fun computeRawStockSummary(
@@ -679,28 +431,51 @@ object AccountingEngine {
         packingBatches: List<PackingBatchRecord>,
         returns: List<ReturnRecord>,
         movements: List<InventoryMovementRecord>,
-        upToMillis: Long = Long.MAX_VALUE
+        upToMillis: Long = Long.MAX_VALUE,
+        sales: List<SaleRecord> = emptyList()
     ): RawStockSummary {
         val validPurchases = purchases.filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && it.dateMillis <= upToMillis }
         val validBatches = packingBatches.filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && it.dateMillis <= upToMillis }
-        val validReturns = returns.filter {
+        val validRawSales = sales.filter {
+            EntryStatus.fromRaw(it.status) == EntryStatus.POSTED &&
+                SaleType.fromRaw(it.saleType) == SaleType.RAW &&
+                it.dateMillis <= upToMillis
+        }
+        val validPurchaseReturns = returns.filter {
             EntryStatus.fromRaw(it.status) == EntryStatus.POSTED &&
                 ReturnType.fromRaw(it.returnType) == ReturnType.PURCHASE_RETURN &&
                 it.dateMillis <= upToMillis
         }
+        val validRawSaleReturns = returns.filter {
+            EntryStatus.fromRaw(it.status) == EntryStatus.POSTED &&
+                ReturnType.fromRaw(it.returnType) == ReturnType.RAW_SALE_RETURN &&
+                it.dateMillis <= upToMillis
+        }
         val validAdjustments = movements.filter {
-            StockType.fromRaw(it.stockType) == StockType.RAW &&
+            EntryStatus.fromRaw(it.status) == EntryStatus.POSTED &&
+                StockType.fromRaw(it.stockType) == StockType.RAW &&
                 MovementType.fromRaw(it.movementType) == MovementType.STOCK_ADJUSTMENT &&
                 it.dateMillis <= upToMillis
         }
 
         val purchased = validPurchases.sumOf { it.acceptedGrams }
-        val consumed = validBatches.sumOf { it.rawConsumedGrams }
-        val returned = validReturns.sumOf { it.quantityGrams }
+        val consumedInPacking = validBatches.sumOf { it.rawConsumedGrams }
+        val recoverableReturned = validBatches.sumOf { it.recoverableUnusedRawGrams }
+        val rawSold = validRawSales.sumOf { it.rawQuantityGrams }
+        val rawSaleReturned = validRawSaleReturns.sumOf { it.quantityGrams }
+        val purchaseReturned = validPurchaseReturns.sumOf { it.quantityGrams }
         val adjusted = validAdjustments.sumOf { it.quantityGramsDelta }
-        val available = business.openingRawStockGrams + purchased - consumed - returned + adjusted
+        val available = business.openingRawStockGrams + purchased - consumedInPacking - rawSold + rawSaleReturned - purchaseReturned + adjusted
 
-        val layers = buildRemainingRawLayers(business, validPurchases, validBatches, validReturns, validAdjustments)
+        val layers = InventoryCostingEngine.buildRemainingRawLayers(
+            business = business,
+            purchases = validPurchases,
+            packingBatches = validBatches,
+            sales = validRawSales,
+            returns = validPurchaseReturns + validRawSaleReturns,
+            movements = validAdjustments,
+            upToMillis = upToMillis
+        )
         val valuation = layers.fold(BigDecimal.ZERO) { acc, l ->
             if (l.remainingGrams > 0L) acc.add(l.costPerGramPaise.multiply(BigDecimal(l.remainingGrams))) else acc
         }.setScale(0, RoundingMode.HALF_UP).longValueExact()
@@ -713,8 +488,11 @@ object AccountingEngine {
         return RawStockSummary(
             openingGrams = business.openingRawStockGrams,
             purchasedGrams = purchased,
-            consumedInPackingGrams = consumed,
-            purchaseReturnsGrams = returned,
+            consumedInPackingGrams = consumedInPacking,
+            rawSoldGrams = rawSold,
+            rawSalesReturnsGrams = rawSaleReturned,
+            recoverableReturnedGrams = recoverableReturned,
+            purchaseReturnsGrams = purchaseReturned,
             adjustmentsGrams = adjusted,
             availableGrams = available,
             valuationPaise = valuation,
@@ -728,26 +506,47 @@ object AccountingEngine {
         sales: List<SaleRecord>,
         returns: List<ReturnRecord>,
         movements: List<InventoryMovementRecord>,
-        upToMillis: Long = Long.MAX_VALUE
+        upToMillis: Long = Long.MAX_VALUE,
+        costingMethod: CostingMethod = CostingMethod.FIFO
     ): List<FinishedProductStock> {
         val validBatches = packingBatches.filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && it.dateMillis <= upToMillis }
-        val validSales = sales.filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && it.dateMillis <= upToMillis }
+        val validPackedSales = sales.filter {
+            EntryStatus.fromRaw(it.status) == EntryStatus.POSTED &&
+                SaleType.fromRaw(it.saleType) == SaleType.PACKED &&
+                it.dateMillis <= upToMillis
+        }
         val validReturns = returns.filter {
             EntryStatus.fromRaw(it.status) == EntryStatus.POSTED &&
                 ReturnType.fromRaw(it.returnType) == ReturnType.SALE_RETURN &&
                 it.dateMillis <= upToMillis
         }
         val validAdjustments = movements.filter {
-            StockType.fromRaw(it.stockType) == StockType.FINISHED &&
+            EntryStatus.fromRaw(it.status) == EntryStatus.POSTED &&
+                StockType.fromRaw(it.stockType) == StockType.FINISHED &&
                 MovementType.fromRaw(it.movementType) == MovementType.STOCK_ADJUSTMENT &&
                 it.dateMillis <= upToMillis
         }
 
-        val layersMap = buildRemainingFinishedLayers(products, validBatches, validSales, validReturns, validAdjustments)
+        val layersMap = InventoryCostingEngine.buildRemainingFinishedLayers(
+            products = products,
+            packingBatches = validBatches,
+            sales = validPackedSales,
+            returns = validReturns,
+            movements = validAdjustments,
+            costingMethod = costingMethod,
+            upToMillis = upToMillis
+        )
+
+        val producedByProduct = mutableMapOf<String, Long>()
+        for (b in validBatches) {
+            for (v in b.effectiveVariants()) {
+                producedByProduct[v.productId] = (producedByProduct[v.productId] ?: 0L) + v.packetsProduced
+            }
+        }
 
         return products.map { product ->
-            val produced = validBatches.filter { it.productId == product.id }.sumOf { it.packetsProduced }
-            val sold = validSales.flatMap { it.items }.filter { it.productId == product.id }.sumOf { it.packets }
+            val produced = producedByProduct[product.id] ?: 0L
+            val sold = validPackedSales.flatMap { it.items }.filter { it.productId == product.id }.sumOf { it.packets }
             val returned = validReturns.filter { it.productId == product.id }.sumOf { it.packets }
             val adjusted = validAdjustments.filter { it.productId == product.id }.sumOf { it.packetsDelta }
             val available = product.openingPackets + produced - sold + returned + adjusted
@@ -776,6 +575,46 @@ object AccountingEngine {
         }
     }
 
+    /**
+     * Resolves exact payment status, paid amount, and outstanding payable for every POSTED expense
+     * using the dedicated ExpensePaymentRecord ledger.
+     */
+    fun computeExpenseSummaries(
+        expenses: List<ExpenseRecord>,
+        expensePayments: List<ExpensePaymentRecord>,
+        upToMillis: Long = Long.MAX_VALUE
+    ): List<ExpensePaymentSummary> {
+        val postedPaymentsByExpense = expensePayments
+            .filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && it.dateMillis <= upToMillis }
+            .groupBy { it.expenseId }
+
+        return expenses
+            .filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && it.dateMillis <= upToMillis }
+            .map { exp ->
+                val linkedPayments = postedPaymentsByExpense[exp.id].orEmpty().sortedBy { it.dateMillis }
+                val paidSum = linkedPayments.sumOf { it.amountPaise }
+                val explicitStatus = ExpensePaymentStatus.fromRawOrNull(exp.paymentStatus)
+
+                val resolvedStatus = when {
+                    paidSum >= exp.amountPaise && exp.amountPaise > 0L -> ExpensePaymentStatus.PAID
+                    paidSum > 0L -> ExpensePaymentStatus.PARTIALLY_PAID
+                    explicitStatus == ExpensePaymentStatus.UNPAID -> ExpensePaymentStatus.UNPAID
+                    explicitStatus == ExpensePaymentStatus.LEGACY_REVIEW || exp.paymentStatus.isBlank() -> ExpensePaymentStatus.LEGACY_REVIEW
+                    explicitStatus == ExpensePaymentStatus.PAID -> ExpensePaymentStatus.LEGACY_REVIEW // Marked PAID without ExpensePaymentRecord
+                    else -> ExpensePaymentStatus.UNPAID
+                }
+                val outstanding = maxOf(0L, exp.amountPaise - paidSum)
+                ExpensePaymentSummary(
+                    expense = exp,
+                    paidAmountPaise = paidSum,
+                    outstandingAmountPaise = outstanding,
+                    resolvedStatus = resolvedStatus,
+                    payments = linkedPayments
+                )
+            }
+            .sortedByDescending { it.expense.dateMillis }
+    }
+
     fun computeSupplierSummary(
         supplier: PartyRecord,
         purchases: List<PurchaseRecord>,
@@ -798,7 +637,6 @@ object AccountingEngine {
                 EntryStatus.fromRaw(it.status) == EntryStatus.POSTED
         }
 
-        // Balance carried forward before startMillis
         val priorPurchases = allPurchases.filter { it.dateMillis < startMillis }.sumOf { it.finalAmountPaise }
         val priorPayments = allPayments.filter { it.dateMillis < startMillis }.sumOf { it.amountPaise }
         val priorReturns = allReturns.filter { it.dateMillis < startMillis }.sumOf { it.amountPaise }
@@ -877,7 +715,8 @@ object AccountingEngine {
         }
         val allReturns = returns.filter {
             it.partyId == retailer.id &&
-                ReturnType.fromRaw(it.returnType) == ReturnType.SALE_RETURN &&
+                (ReturnType.fromRaw(it.returnType) == ReturnType.SALE_RETURN ||
+                    ReturnType.fromRaw(it.returnType) == ReturnType.RAW_SALE_RETURN) &&
                 EntryStatus.fromRaw(it.status) == EntryStatus.POSTED
         }
 
@@ -893,13 +732,23 @@ object AccountingEngine {
         data class RawEvent(val id: String, val date: Long, val particulars: String, val debit: Long, val credit: Long, val type: String, val refId: String)
         val events = mutableListOf<RawEvent>()
         for (s in rangeSales) {
-            events.add(RawEvent(s.id, s.dateMillis, "Sale ${s.invoiceNumber} (${s.totalPackets} pkts)", s.grandTotalPaise, 0L, "SALE", s.id))
+            val label = if (SaleType.fromRaw(s.saleType) == SaleType.RAW) {
+                "Raw Sale ${s.invoiceNumber} (${Formatters.formatWeight(s.rawQuantityGrams)})"
+            } else {
+                "Sale ${s.invoiceNumber} (${s.totalPackets} pkts)"
+            }
+            events.add(RawEvent(s.id, s.dateMillis, label, s.grandTotalPaise, 0L, "SALE", s.id))
         }
         for (pay in rangeReceipts) {
             events.add(RawEvent(pay.id, pay.dateMillis, "Receipt (${pay.mode.replace('_', ' ')})", 0L, pay.amountPaise, "PAYMENT", pay.id))
         }
         for (ret in rangeReturns) {
-            events.add(RawEvent(ret.id, ret.dateMillis, "Sale Return (${ret.reason})", 0L, ret.amountPaise, "RETURN", ret.id))
+            val label = if (ReturnType.fromRaw(ret.returnType) == ReturnType.RAW_SALE_RETURN) {
+                "Raw Sale Return (${ret.reason})"
+            } else {
+                "Sale Return (${ret.reason})"
+            }
+            events.add(RawEvent(ret.id, ret.dateMillis, label, 0L, ret.amountPaise, "RETURN", ret.id))
         }
         events.sortBy { it.date }
 
@@ -945,67 +794,151 @@ object AccountingEngine {
         )
     }
 
+    /**
+     * Exact Cash & Bank Reconciliation:
+     * Closing = Opening + actual receipts + capital introduced + transfers received
+     *           - actual payments (suppliers + ALL posted expensePayments regardless of includedInBatchCost)
+     *           - owner withdrawals - transfers sent.
+     *
+     * Rules enforced:
+     * - Transactions strictly before business.openingBalancesAsOfMillis are excluded to prevent double-counting.
+     * - Explicit PaymentAccount classification: CASH -> cash drawer, BANK (UPI/BANK_TRANSFER/CHEQUE) -> bank,
+     *   OTHER -> tracked separately in otherAccountReceiptsPaise / otherAccountPaymentsPaise (never silently merged into Bank).
+     * - Unpaid expenses have 0 ExpensePaymentRecord entries -> 0 cash/bank reduction.
+     * - Partially paid expenses reduce cash/bank ONLY by actual ExpensePaymentRecord amounts.
+     * - Legacy ExpenseRecords (blank paymentStatus and no ExpensePaymentRecord) are flagged for review
+     *   in legacyUnreviewedExpensesPaise / legacyUnreviewedCount rather than silently guessed.
+     */
     fun computeCashBankEstimate(
         business: Business,
         payments: List<PaymentRecord>,
         expenses: List<ExpenseRecord>,
         cashFlows: List<CashFlowRecord>,
-        upToMillis: Long = Long.MAX_VALUE
+        upToMillis: Long = Long.MAX_VALUE,
+        expensePayments: List<ExpensePaymentRecord> = emptyList()
     ): CashBankEstimate {
+        val cutoff = maxOf(0L, business.openingBalancesAsOfMillis)
         var cashReceived = 0L
         var cashPaid = 0L
         var bankReceived = 0L
         var bankPaid = 0L
-        var capitalIn = 0L
-        var withdrawals = 0L
+        var otherReceived = 0L
+        var otherPaid = 0L
+        var cashToBank = 0L
+        var bankToCash = 0L
+        var capitalCash = 0L
+        var capitalBank = 0L
+        var withdrawalCash = 0L
+        var withdrawalBank = 0L
+
         var cashBal = business.openingCashPaise
         var bankBal = business.openingBankPaise
 
-        for (p in payments.filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && it.dateMillis <= upToMillis }) {
-            val isCash = PaymentMode.fromRaw(p.mode) == PaymentMode.CASH
+        // 1. Supplier payments & retailer receipts (all actual party cash/bank movements)
+        for (p in payments.filter {
+            EntryStatus.fromRaw(it.status) == EntryStatus.POSTED &&
+                it.dateMillis >= cutoff &&
+                it.dateMillis <= upToMillis
+        }) {
+            val acc = p.resolvedAccount()
             if (PaymentDirection.fromRaw(p.direction) == PaymentDirection.RETAILER_RECEIPT) {
-                if (isCash) { cashReceived += p.amountPaise; cashBal += p.amountPaise }
-                else { bankReceived += p.amountPaise; bankBal += p.amountPaise }
+                when (acc) {
+                    PaymentAccount.CASH -> { cashReceived += p.amountPaise; cashBal += p.amountPaise }
+                    PaymentAccount.BANK -> { bankReceived += p.amountPaise; bankBal += p.amountPaise }
+                    PaymentAccount.OTHER -> { otherReceived += p.amountPaise }
+                }
             } else {
-                if (isCash) { cashPaid += p.amountPaise; cashBal -= p.amountPaise }
-                else { bankPaid += p.amountPaise; bankBal -= p.amountPaise }
+                when (acc) {
+                    PaymentAccount.CASH -> { cashPaid += p.amountPaise; cashBal -= p.amountPaise }
+                    PaymentAccount.BANK -> { bankPaid += p.amountPaise; bankBal -= p.amountPaise }
+                    PaymentAccount.OTHER -> { otherPaid += p.amountPaise }
+                }
             }
         }
-        for (e in expenses.filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && it.dateMillis <= upToMillis && !it.includedInBatchCost }) {
-            val isCash = PaymentMode.fromRaw(e.mode) == PaymentMode.CASH
-            if (isCash) { cashPaid += e.amountPaise; cashBal -= e.amountPaise }
-            else { bankPaid += e.amountPaise; bankBal -= e.amountPaise }
+
+        // 2. Actual Expense Payments (from dedicated ExpensePaymentRecord ledger)
+        // CRITICAL FIX: Does NOT filter out includedInBatchCost! Every actual payment reduces cash/bank once.
+        for (ep in expensePayments.filter {
+            EntryStatus.fromRaw(it.status) == EntryStatus.POSTED &&
+                it.dateMillis >= cutoff &&
+                it.dateMillis <= upToMillis
+        }) {
+            when (ep.resolvedAccount()) {
+                PaymentAccount.CASH -> { cashPaid += ep.amountPaise; cashBal -= ep.amountPaise }
+                PaymentAccount.BANK -> { bankPaid += ep.amountPaise; bankBal -= ep.amountPaise }
+                PaymentAccount.OTHER -> { otherPaid += ep.amountPaise }
+            }
         }
-        for (cf in cashFlows.filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && it.dateMillis <= upToMillis }) {
+
+        // 3. Owner Capital, Withdrawals & Cash <-> Bank Transfers (zero P&L effect)
+        for (cf in cashFlows.filter {
+            EntryStatus.fromRaw(it.status) == EntryStatus.POSTED &&
+                it.dateMillis >= cutoff &&
+                it.dateMillis <= upToMillis
+        }) {
             when (CashFlowType.fromRaw(cf.flowType)) {
                 CashFlowType.CAPITAL_IN -> {
-                    capitalIn += cf.amountPaise
-                    if (cf.account == "CASH") cashBal += cf.amountPaise else bankBal += cf.amountPaise
+                    if (cf.account == "CASH") {
+                        capitalCash += cf.amountPaise
+                        cashBal += cf.amountPaise
+                    } else {
+                        capitalBank += cf.amountPaise
+                        bankBal += cf.amountPaise
+                    }
                 }
                 CashFlowType.OWNER_WITHDRAWAL -> {
-                    withdrawals += cf.amountPaise
-                    if (cf.account == "CASH") cashBal -= cf.amountPaise else bankBal -= cf.amountPaise
+                    if (cf.account == "CASH") {
+                        withdrawalCash += cf.amountPaise
+                        cashBal -= cf.amountPaise
+                    } else {
+                        withdrawalBank += cf.amountPaise
+                        bankBal -= cf.amountPaise
+                    }
                 }
                 CashFlowType.CASH_TO_BANK -> {
+                    cashToBank += cf.amountPaise
                     cashBal -= cf.amountPaise
                     bankBal += cf.amountPaise
                 }
                 CashFlowType.BANK_TO_CASH -> {
+                    bankToCash += cf.amountPaise
                     bankBal -= cf.amountPaise
                     cashBal += cf.amountPaise
                 }
             }
         }
 
+        // 4. Unpaid & Legacy-review expense summaries (never reduce cash/bank until actually paid)
+        val summaries = computeExpenseSummaries(expenses, expensePayments, upToMillis)
+        val unpaidExpenses = summaries
+            .filter { it.resolvedStatus == ExpensePaymentStatus.UNPAID || it.resolvedStatus == ExpensePaymentStatus.PARTIALLY_PAID }
+            .sumOf { it.outstandingAmountPaise }
+        val legacyItems = summaries.filter { it.resolvedStatus == ExpensePaymentStatus.LEGACY_REVIEW }
+        val legacyAmount = legacyItems.sumOf { it.outstandingAmountPaise }
+
         return CashBankEstimate(
+            openingCashPaise = business.openingCashPaise,
+            openingBankPaise = business.openingBankPaise,
             cashBalancePaise = cashBal,
             bankBalancePaise = bankBal,
             cashReceivedPaise = cashReceived,
             cashPaidPaise = cashPaid,
             bankReceivedPaise = bankReceived,
             bankPaidPaise = bankPaid,
-            ownerCapitalInPaise = capitalIn,
-            ownerWithdrawalsPaise = withdrawals
+            otherAccountReceiptsPaise = otherReceived,
+            otherAccountPaymentsPaise = otherPaid,
+            cashToBankTransfersPaise = cashToBank,
+            bankToCashTransfersPaise = bankToCash,
+            ownerCapitalInCashPaise = capitalCash,
+            ownerCapitalInBankPaise = capitalBank,
+            ownerWithdrawalsCashPaise = withdrawalCash,
+            ownerWithdrawalsBankPaise = withdrawalBank,
+            ownerCapitalInPaise = capitalCash + capitalBank,
+            ownerWithdrawalsPaise = withdrawalCash + withdrawalBank,
+            unpaidExpensesPaise = unpaidExpenses,
+            legacyUnreviewedExpensesPaise = legacyAmount,
+            legacyUnreviewedCount = legacyItems.size,
+            cutoffAppliedMillis = cutoff
         )
     }
 
@@ -1021,7 +954,9 @@ object AccountingEngine {
         expenses: List<ExpenseRecord>,
         returns: List<ReturnRecord>,
         movements: List<InventoryMovementRecord>,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        expensePayments: List<ExpensePaymentRecord> = emptyList(),
+        cashFlows: List<CashFlowRecord> = emptyList()
     ): HomeDashboardMetrics {
         val todayStart = Formatters.startOfTodayMillis(nowMillis)
         val todayEnd = Formatters.endOfDayMillis(nowMillis)
@@ -1034,7 +969,9 @@ object AccountingEngine {
                 it.dateMillis in todayStart..todayEnd
         }
 
-        val todaySales = todaySalesList.sumOf { it.netSaleAmountPaise }
+        val todayRawSales = todaySalesList.filter { SaleType.fromRaw(it.saleType) == SaleType.RAW }.sumOf { it.netSaleAmountPaise }
+        val todayPackedSales = todaySalesList.filter { SaleType.fromRaw(it.saleType) == SaleType.PACKED }.sumOf { it.netSaleAmountPaise }
+        val todaySales = todayRawSales + todayPackedSales
         val todayPurchases = todayPurchasesList.sumOf { it.finalAmountPaise }
         val todayCogs = todaySalesList.sumOf { it.cogsPaise }
         val todayExpenses = todayExpensesList.sumOf { it.amountPaise }
@@ -1046,25 +983,36 @@ object AccountingEngine {
             maxOf(0L, computeRetailerSummary(it, sales, payments, returns).currentReceivablePaise)
         }
 
-        val rawStock = computeRawStockSummary(business, purchases, packingBatches, returns, movements)
-        val finishedStock = computeFinishedStockList(products, packingBatches, sales, returns, movements)
+        val cashBank = computeCashBankEstimate(business, payments, expenses, cashFlows, Long.MAX_VALUE, expensePayments)
+        val rawStock = computeRawStockSummary(business, purchases, packingBatches, returns, movements, Long.MAX_VALUE, sales)
+        val finishedStock = computeFinishedStockList(
+            products, packingBatches, sales, returns, movements, Long.MAX_VALUE, CostingMethod.fromRaw(business.costingMethod)
+        )
 
         return HomeDashboardMetrics(
             todaySalesPaise = todaySales,
+            todayRawSalesPaise = todayRawSales,
+            todayPackedSalesPaise = todayPackedSales,
             todayPurchasesPaise = todayPurchases,
             totalReceivableFromRetailersPaise = totalReceivable,
             totalPayableToSuppliersPaise = totalPayable,
+            totalUnpaidExpensesPaise = cashBank.unpaidExpensesPaise,
+            cashBalancePaise = cashBank.cashBalancePaise,
+            bankBalancePaise = cashBank.bankBalancePaise,
             availableRawGrams = rawStock.availableGrams,
             availableFinishedPackets = finishedStock.sumOf { it.availablePackets },
             availableFinishedGrams = finishedStock.sumOf { it.availableWeightGrams },
             todayProfitEstimatePaise = todaySales - todayCogs - todayExpenses,
             todayCogsPaise = todayCogs,
-            todayExpensesPaise = todayExpenses
+            todayExpensesPaise = todayExpenses,
+            legacyUnreviewedExpenseCount = cashBank.legacyUnreviewedCount
         )
     }
 
     /**
-     * Generates the complete Season-End Final Report (Sections A through K) for any date range.
+     * Generates the complete Season-End Final Report (Sections A through K) with Dual-Stream
+     * Profitability (Raw Trading vs Packed Products), Exact Cash/Bank Reconciliation,
+     * Separate Expense Payment Tracking, and Smart Multi-Variant Packing Metrics.
      */
     fun generateSeasonReport(
         business: Business,
@@ -1080,23 +1028,26 @@ object AccountingEngine {
         movements: List<InventoryMovementRecord>,
         cashFlows: List<CashFlowRecord>,
         startDateMillis: Long,
-        endDateMillis: Long
+        endDateMillis: Long,
+        expensePayments: List<ExpensePaymentRecord> = emptyList()
     ): SeasonFinalReport {
         val rangeStart = Formatters.startOfTodayMillis(startDateMillis)
         val rangeEnd = Formatters.endOfDayMillis(endDateMillis)
+        val costingMethod = CostingMethod.fromRaw(business.costingMethod)
 
         val rangePurchases = purchases.filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && it.dateMillis in rangeStart..rangeEnd }
         val rangeBatches = packingBatches.filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && it.dateMillis in rangeStart..rangeEnd }
         val rangeSales = sales.filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && it.dateMillis in rangeStart..rangeEnd }
         val rangePayments = payments.filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && it.dateMillis in rangeStart..rangeEnd }
         val rangeExpenses = expenses.filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && it.dateMillis in rangeStart..rangeEnd }
+        val rangeExpensePayments = expensePayments.filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && it.dateMillis in rangeStart..rangeEnd }
         val rangeReturns = returns.filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && it.dateMillis in rangeStart..rangeEnd }
 
         val supplierSummaries = suppliers.map { computeSupplierSummary(it, purchases, payments, returns, rangeStart, rangeEnd) }
         val retailerSummaries = retailers.map { computeRetailerSummary(it, sales, payments, returns, rangeStart, rangeEnd) }
 
-        val closingRaw = computeRawStockSummary(business, purchases, packingBatches, returns, movements, rangeEnd)
-        val closingFinished = computeFinishedStockList(products, packingBatches, sales, returns, movements, rangeEnd)
+        val closingRaw = computeRawStockSummary(business, purchases, packingBatches, returns, movements, rangeEnd, sales)
+        val closingFinished = computeFinishedStockList(products, packingBatches, sales, returns, movements, rangeEnd, costingMethod)
 
         // Purchase metrics (Section D)
         val totalRawPurchased = rangePurchases.sumOf { it.acceptedGrams }
@@ -1116,43 +1067,97 @@ object AccountingEngine {
             MonthlyBreakdown(month, list.sumOf { it.acceptedGrams }, 0L, list.sumOf { it.finalAmountPaise })
         }
 
-        // Packing metrics (Section E)
+        // Packing metrics (Section E — Multi-variant aware)
         val totalRawPacked = rangeBatches.sumOf { it.rawConsumedGrams }
         val totalPacketsProduced = rangeBatches.sumOf { it.packetsProduced }
         val totalFinishedProducedGrams = rangeBatches.sumOf { it.finishedNetGrams }
         val totalPackagingCost = rangeBatches.sumOf { it.packagingCostPaise }
         val totalLabourPackingCost = rangeBatches.sumOf { it.labourCostPaise + it.otherPackingCostPaise }
         val totalProcessLossGrams = rangeBatches.sumOf { maxOf(0L, it.wastageGrams) }
+        val totalRecoverableRaw = rangeBatches.sumOf { it.recoverableUnusedRawGrams }
+        val totalDefectivePackets = rangeBatches.sumOf { it.defectivePacketsTotal }
+        val totalPackingVariance = rangeBatches.sumOf { it.varianceGrams }
         val packingYield = if (totalRawPacked > 0L) (totalFinishedProducedGrams.toDouble() * 100.0) / totalRawPacked.toDouble() else 0.0
         val avgPackingCostPerPkt = if (totalPacketsProduced > 0L) {
             BigDecimal(totalPackagingCost + totalLabourPackingCost).divide(BigDecimal(totalPacketsProduced), 0, RoundingMode.HALF_UP).longValueExact()
         } else 0L
-        val packingByProduct = rangeBatches.groupBy { it.productId }.map { (pid, list) ->
+
+        val allVariantsProduced = rangeBatches.flatMap { it.effectiveVariants() }
+        val packingByProduct = allVariantsProduced.groupBy { it.productId }.map { (pid, list) ->
             val first = list.first()
             PackingProductBreakdown(
                 productId = pid,
                 productName = first.productName,
                 packetWeightGrams = first.packetWeightGrams,
                 packetsProduced = list.sumOf { it.packetsProduced },
-                finishedGrams = list.sumOf { it.finishedNetGrams },
-                totalCostPaise = list.sumOf { it.totalBatchCostPaise }
+                finishedGrams = list.sumOf { it.packetsProduced * it.packetWeightGrams },
+                totalCostPaise = list.sumOf { it.allocatedTotalCostPaise }
             )
         }.sortedByDescending { it.packetsProduced }
 
-        // Sales metrics (Section F)
-        val totalPacketsSold = rangeSales.sumOf { it.totalPackets }
-        val totalWeightSold = rangeSales.sumOf { it.totalWeightGrams }
-        val totalGrossSales = rangeSales.sumOf { it.grossAmountPaise }
-        val totalSalesDiscounts = rangeSales.sumOf { it.discountPaise }
+        // Dual Revenue Stream Breakdown (Raw Mungfali Trading vs Packed Products)
+        val rawSales = rangeSales.filter { SaleType.fromRaw(it.saleType) == SaleType.RAW }
+        val packedSales = rangeSales.filter { SaleType.fromRaw(it.saleType) == SaleType.PACKED }
+
+        val rawReturns = rangeReturns.filter { ReturnType.fromRaw(it.returnType) == ReturnType.RAW_SALE_RETURN }
+        val packedReturns = rangeReturns.filter { ReturnType.fromRaw(it.returnType) == ReturnType.SALE_RETURN }
+
+        val rawSalesReturnsVal = rawReturns.sumOf { it.amountPaise }
+        val packedSalesReturnsVal = packedReturns.sumOf { it.amountPaise }
+
+        val rawGross = rawSales.sumOf { it.grossAmountPaise }
+        val rawDiscounts = rawSales.sumOf { it.discountPaise }
+        val rawNet = rawSales.sumOf { it.netSaleAmountPaise } - rawSalesReturnsVal
+        val rawWeight = rawSales.sumOf { it.rawQuantityGrams }
+        val rawCogs = rawSales.sumOf { it.cogsPaise }
+        val rawGp = rawNet - rawCogs
+        val rawMarginPct = if (rawNet > 0L) (rawGp.toDouble() * 100.0) / rawNet.toDouble() else 0.0
+        val rawStream = StreamProfitability(
+            streamName = "Raw Mungfali Trading",
+            weightSoldGrams = rawWeight,
+            packetsSold = 0L,
+            grossSalesPaise = rawGross,
+            discountsPaise = rawDiscounts,
+            returnsPaise = rawSalesReturnsVal,
+            netSalesPaise = rawNet,
+            cogsPaise = rawCogs,
+            grossProfitPaise = rawGp,
+            grossMarginPercent = rawMarginPct
+        )
+
+        val packedGross = packedSales.sumOf { it.grossAmountPaise }
+        val packedDiscounts = packedSales.sumOf { it.discountPaise }
+        val packedNet = packedSales.sumOf { it.netSaleAmountPaise } - packedSalesReturnsVal
+        val packedPackets = packedSales.sumOf { it.totalPackets }
+        val packedWeight = packedSales.sumOf { it.totalWeightGrams }
+        val packedCogs = packedSales.sumOf { it.cogsPaise }
+        val packedGp = packedNet - packedCogs
+        val packedMarginPct = if (packedNet > 0L) (packedGp.toDouble() * 100.0) / packedNet.toDouble() else 0.0
+        val packedStream = StreamProfitability(
+            streamName = "Packed Product Sales",
+            weightSoldGrams = packedWeight,
+            packetsSold = packedPackets,
+            grossSalesPaise = packedGross,
+            discountsPaise = packedDiscounts,
+            returnsPaise = packedSalesReturnsVal,
+            netSalesPaise = packedNet,
+            cogsPaise = packedCogs,
+            grossProfitPaise = packedGp,
+            grossMarginPercent = packedMarginPct
+        )
+
+        val totalGrossSales = rawGross + packedGross
+        val totalSalesDiscounts = rawDiscounts + packedDiscounts
         val totalSalesTax = rangeSales.sumOf { it.taxPaise }
-        val totalSalesReturns = rangeReturns.filter { ReturnType.fromRaw(it.returnType) == ReturnType.SALE_RETURN }.sumOf { it.amountPaise }
-        val totalNetSales = rangeSales.sumOf { it.netSaleAmountPaise } - totalSalesReturns
+        val totalSalesReturns = rawSalesReturnsVal + packedSalesReturnsVal
+        val totalNetSales = rawNet + packedNet
+        val totalWeightSold = rawWeight + packedWeight
         val avgSellingRatePerKg = if (totalWeightSold > 0L) {
             BigDecimal(maxOf(0L, totalNetSales)).multiply(BigDecimal(1000))
                 .divide(BigDecimal(totalWeightSold), 0, RoundingMode.HALF_UP).longValueExact()
         } else 0L
 
-        val allSaleItems = rangeSales.flatMap { it.items }
+        val allSaleItems = packedSales.flatMap { it.items }
         val salesByProduct = allSaleItems.groupBy { it.productId }.map { (pid, list) ->
             val first = list.first()
             val pkts = list.sumOf { it.packets }
@@ -1175,8 +1180,15 @@ object AccountingEngine {
         val totalSupplierPayments = rangePayments
             .filter { PaymentDirection.fromRaw(it.direction) == PaymentDirection.SUPPLIER_PAYMENT }
             .sumOf { it.amountPaise }
+        val totalExpenseCashPaidInPeriod = rangeExpensePayments.sumOf { it.amountPaise }
 
-        // Expenses (Section H) - NEVER double-count expenses already embedded in purchase/packing batch costs!
+        // Expenses (Section H)
+        // P&L uses accrual amountPaise of expenses where !includedInBatchCost (never double-counted).
+        // Payment tracking shows paid vs unpaid per category from ExpensePaymentRecord ledger!
+        val allExpenseSummariesUpToEnd = computeExpenseSummaries(expenses, expensePayments, rangeEnd)
+        val rangeExpenseSummaries = allExpenseSummariesUpToEnd.filter { it.expense.dateMillis in rangeStart..rangeEnd }
+        val summaryByExpenseId = rangeExpenseSummaries.associateBy { it.expense.id }
+
         val relevantExpenses = rangeExpenses.filter { !it.includedInBatchCost }
         val directPurchaseExp = relevantExpenses.filter { ExpenseBucket.fromRaw(it.costBucket) == ExpenseBucket.DIRECT_PURCHASE }.sumOf { it.amountPaise }
         val packingExp = relevantExpenses.filter { ExpenseBucket.fromRaw(it.costBucket) == ExpenseBucket.PACKING }.sumOf { it.amountPaise }
@@ -1187,31 +1199,86 @@ object AccountingEngine {
 
         val expenseBreakdowns = rangeExpenses.groupBy { Pair(it.category, it.includedInBatchCost) }.map { (key, list) ->
             val amt = list.sumOf { it.amountPaise }
+            val paid = list.sumOf { summaryByExpenseId[it.id]?.paidAmountPaise ?: 0L }
+            val unpaid = maxOf(0L, amt - paid)
             val pct = if (!key.second && totalRelevantExpenses > 0L) (amt.toDouble() * 100.0) / totalRelevantExpenses.toDouble() else 0.0
             ExpenseCategoryBreakdown(
                 category = key.first,
                 bucket = ExpenseBucket.fromRaw(list.first().costBucket),
                 amountPaise = amt,
+                paidPaise = paid,
+                unpaidPaise = unpaid,
                 percentOfRelevant = pct,
                 excludedAlreadyInCost = key.second
             )
         }.sortedByDescending { it.amountPaise }
 
         // Profitability (Section I)
-        val totalCogs = rangeSales.sumOf { it.cogsPaise }
+        val totalCogs = rawCogs + packedCogs
         val grossProfit = totalNetSales - totalCogs
         val grossMarginPct = if (totalNetSales > 0L) (grossProfit.toDouble() * 100.0) / totalNetSales.toDouble() else 0.0
         val netProfit = grossProfit - totalRelevantExpenses
         val netMarginPct = if (totalNetSales > 0L) (netProfit.toDouble() * 100.0) / totalNetSales.toDouble() else 0.0
-        val cashBank = computeCashBankEstimate(business, payments, expenses, cashFlows, rangeEnd)
+        val cashBank = computeCashBankEstimate(business, payments, expenses, cashFlows, rangeEnd, expensePayments)
 
         // Pending (Section J)
         val pendingSuppliers = supplierSummaries.filter { it.currentPayablePaise > 0L }.sortedByDescending { it.currentPayablePaise }
         val pendingRetailers = retailerSummaries.filter { it.currentReceivablePaise > 0L }.sortedByDescending { it.currentReceivablePaise }
 
-        // Warnings & Factual Observations (Section K)
+        // Warnings & Audit Observations (Section K)
         val warnings = mutableListOf<ReportWarning>()
         val overdueCutoff = rangeEnd - (business.overdueDaysThreshold * 86_400_000L)
+
+        if (cashBank.legacyUnreviewedCount > 0) {
+            warnings.add(
+                ReportWarning(
+                    "HIGH",
+                    "LEGACY_EXPENSES_REVIEW",
+                    "${cashBank.legacyUnreviewedCount} legacy expense(s) need payment confirmation",
+                    "Total ${Formatters.formatRupees(cashBank.legacyUnreviewedExpensesPaise)} recorded before payment-ledger upgrade. Open Entries → Expenses to confirm Paid or Unpaid."
+                )
+            )
+        }
+        if (cashBank.unpaidExpensesPaise > 0L) {
+            warnings.add(
+                ReportWarning(
+                    "MEDIUM",
+                    "UNPAID_EXPENSES",
+                    "Unpaid / Partially Paid expenses outstanding",
+                    "Total unpaid expense liability: ${Formatters.formatRupees(cashBank.unpaidExpensesPaise)} (already accounted in P&L; not yet deducted from Cash/Bank)."
+                )
+            )
+        }
+        if (cashBank.otherAccountReceiptsPaise > 0L || cashBank.otherAccountPaymentsPaise > 0L) {
+            warnings.add(
+                ReportWarning(
+                    "INFO",
+                    "OTHER_MODE_SETTLEMENTS",
+                    "Non-cash/non-bank ('OTHER') settlements recorded",
+                    "Receipts: ${Formatters.formatRupees(cashBank.otherAccountReceiptsPaise)}, Payments: ${Formatters.formatRupees(cashBank.otherAccountPaymentsPaise)} (excluded from Cash and Bank drawer totals)."
+                )
+            )
+        }
+        if (cashBank.cashBalancePaise < 0L) {
+            warnings.add(
+                ReportWarning(
+                    "HIGH",
+                    "NEGATIVE_CASH_BALANCE",
+                    "Negative Cash Balance (${Formatters.formatRupees(cashBank.cashBalancePaise)})",
+                    "Check Opening Cash balance, Cash-to-Bank transfers, or Owner Capital entries in Settings."
+                )
+            )
+        }
+        if (cashBank.bankBalancePaise < 0L) {
+            warnings.add(
+                ReportWarning(
+                    "HIGH",
+                    "NEGATIVE_BANK_BALANCE",
+                    "Negative Bank Balance (${Formatters.formatRupees(cashBank.bankBalancePaise)})",
+                    "Check Opening Bank balance or Bank transfers in Settings."
+                )
+            )
+        }
 
         pendingRetailers.filter { (it.oldestPendingDateMillis ?: Long.MAX_VALUE) < overdueCutoff }.forEach { r ->
             warnings.add(
@@ -1236,13 +1303,25 @@ object AccountingEngine {
         rangePurchases.filter { it.ratePerKgPaise <= 0L }.forEach { p ->
             warnings.add(ReportWarning("HIGH", "MISSING_RATE", "Zero purchase rate (${p.supplierName})", "Bill on ${Formatters.formatShortDate(p.dateMillis)} has ₹0 rate"))
         }
-        rangeBatches.filter { it.wastageGrams < 0L || (it.rawConsumedGrams > 0L && (it.wastageGrams.toDouble() / it.rawConsumedGrams) > 0.15) }.forEach { b ->
+        rangeBatches.filter {
+            it.wastageGrams < 0L || (it.rawConsumedGrams > 0L && (it.wastageGrams.toDouble() / it.rawConsumedGrams) > 0.15)
+        }.forEach { b ->
             warnings.add(
                 ReportWarning(
                     "MEDIUM",
                     "UNUSUAL_PACKING_LOSS",
                     "Unusual packing loss: ${b.batchCode.ifBlank { b.productName }}",
-                    "Raw ${Formatters.formatWeight(b.rawConsumedGrams)} → Finished ${Formatters.formatWeight(b.finishedNetGrams)} (Diff ${Formatters.formatWeight(b.wastageGrams)})"
+                    "Net Raw ${Formatters.formatWeight(b.rawConsumedGrams)} → Finished ${Formatters.formatWeight(b.finishedNetGrams)} (Loss ${Formatters.formatWeight(b.wastageGrams)})"
+                )
+            )
+        }
+        rangeBatches.filter { abs(it.varianceGrams) > 500L && it.varianceReason.isBlank() }.forEach { b ->
+            warnings.add(
+                ReportWarning(
+                    "MEDIUM",
+                    "UNEXPLAINED_PACKING_VARIANCE",
+                    "Unexplained packing variance: ${b.batchCode.ifBlank { b.productName }}",
+                    "Variance of ${Formatters.formatWeight(b.varianceGrams)} has no recorded reason."
                 )
             )
         }
@@ -1253,7 +1332,7 @@ object AccountingEngine {
                     "HIGH",
                     "NEGATIVE_STOCK_OVERRIDE",
                     "${negativeOverrides.size} sale(s) used negative stock override",
-                    "Review finished stock counts and packing entries for reconciliation."
+                    "Review stock counts and packing/purchase entries for reconciliation."
                 )
             )
         }
@@ -1279,6 +1358,16 @@ object AccountingEngine {
                 )
             )
         }
+        if (rawStream.netSalesPaise > 0L && rawStream.grossMarginPercent < 5.0) {
+            warnings.add(
+                ReportWarning(
+                    if (rawStream.grossProfitPaise < 0L) "HIGH" else "MEDIUM",
+                    "LOW_MARGIN_RAW_TRADING",
+                    "Low/Negative Raw Trading margin",
+                    "Raw Trading Gross Profit: ${Formatters.formatRupees(rawStream.grossProfitPaise)} (${Formatters.formatPercent(rawStream.grossMarginPercent)})"
+                )
+            )
+        }
         if (minPurchaseRate > 0L && maxPurchaseRate > 0L && maxPurchaseRate > minPurchaseRate * 1.25) {
             warnings.add(
                 ReportWarning(
@@ -1293,12 +1382,13 @@ object AccountingEngine {
         return SeasonFinalReport(
             startDateMillis = rangeStart,
             endDateMillis = rangeEnd,
-            costingMethod = CostingMethod.fromRaw(business.costingMethod),
+            costingMethod = costingMethod,
             totalSuppliers = suppliers.count { it.active },
             totalRetailers = retailers.count { it.active },
             totalRawPurchasedGrams = totalRawPurchased,
             totalRawPackedGrams = totalRawPacked,
-            totalFinishedWeightSoldGrams = totalWeightSold,
+            totalRawSoldGrams = rawWeight,
+            totalFinishedWeightSoldGrams = packedWeight,
             totalGrossSalesPaise = totalGrossSales,
             totalSalesReturnsPaise = totalSalesReturns,
             totalSalesDiscountsPaise = totalSalesDiscounts,
@@ -1308,12 +1398,16 @@ object AccountingEngine {
             totalLandedPurchaseCostPaise = totalLandedPurchase,
             totalRetailerReceiptsPaise = totalRetailerReceipts,
             totalSupplierPaymentsPaise = totalSupplierPayments,
+            totalExpenseCashPaidInPeriodPaise = totalExpenseCashPaidInPeriod,
             totalOutstandingReceivablesPaise = pendingRetailers.sumOf { it.currentReceivablePaise },
             totalOutstandingPayablesPaise = pendingSuppliers.sumOf { it.currentPayablePaise },
+            totalUnpaidExpensesPaise = cashBank.unpaidExpensesPaise,
             closingRawStock = closingRaw,
             closingFinishedStock = closingFinished,
             totalClosingFinishedPackets = closingFinished.sumOf { it.availablePackets },
             totalClosingFinishedValuePaise = closingFinished.sumOf { it.valuationPaise },
+            rawTradingStream = rawStream,
+            packedProductStream = packedStream,
             supplierSummaries = supplierSummaries,
             retailerSummaries = retailerSummaries,
             avgPurchaseRatePerKgPaise = avgPurchaseRate,
@@ -1328,13 +1422,17 @@ object AccountingEngine {
             totalLabourPackingCostPaise = totalLabourPackingCost,
             avgPackingCostPerPacketPaise = avgPackingCostPerPkt,
             totalProcessLossGrams = totalProcessLossGrams,
+            totalRecoverableRawReturnedGrams = totalRecoverableRaw,
+            totalDefectivePackets = totalDefectivePackets,
+            totalPackingVarianceGrams = totalPackingVariance,
             packingYieldPercent = packingYield,
             packingByProduct = packingByProduct,
-            totalPacketsSold = totalPacketsSold,
+            totalPacketsSold = packedPackets,
             avgSellingRatePerKgPaise = avgSellingRatePerKg,
             salesByProduct = salesByProduct,
             salesByMonth = salesByMonth,
             expenseBreakdowns = expenseBreakdowns,
+            expenseSummaries = rangeExpenseSummaries,
             directPurchaseExpensesPaise = directPurchaseExp,
             packingExpensesPaise = packingExp,
             sellingDistributionExpensesPaise = sellingDistExp,

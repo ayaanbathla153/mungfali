@@ -12,10 +12,21 @@ import kotlinx.coroutines.flow.map
 
 private val Context.deviceDataStore by preferencesDataStore(name = "mungfali_khata_device_prefs")
 
+enum class AppThemeMode {
+    LIGHT,
+    DARK;
+
+    companion object {
+        fun fromRaw(raw: String?): AppThemeMode =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: LIGHT
+    }
+}
+
 data class DeviceLocalPrefs(
     val deviceId: String = "",
     val selectedBusinessId: String = "",
-    val selectedMemberId: String = ""
+    val selectedMemberId: String = "",
+    val themeMode: AppThemeMode = AppThemeMode.LIGHT
 )
 
 class DevicePrefsStore(private val context: Context) {
@@ -24,13 +35,15 @@ class DevicePrefsStore(private val context: Context) {
         val DEVICE_ID = stringPreferencesKey("device_id")
         val SELECTED_BUSINESS_ID = stringPreferencesKey("selected_business_id")
         val SELECTED_MEMBER_ID = stringPreferencesKey("selected_member_id")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
     }
 
     val prefsFlow: Flow<DeviceLocalPrefs> = context.deviceDataStore.data.map { prefs ->
         DeviceLocalPrefs(
             deviceId = prefs[Keys.DEVICE_ID].orEmpty(),
             selectedBusinessId = prefs[Keys.SELECTED_BUSINESS_ID].orEmpty(),
-            selectedMemberId = prefs[Keys.SELECTED_MEMBER_ID].orEmpty()
+            selectedMemberId = prefs[Keys.SELECTED_MEMBER_ID].orEmpty(),
+            themeMode = AppThemeMode.fromRaw(prefs[Keys.THEME_MODE])
         )
     }
 
@@ -50,10 +63,15 @@ class DevicePrefsStore(private val context: Context) {
         context.deviceDataStore.edit { it[Keys.SELECTED_MEMBER_ID] = memberId }
     }
 
+    suspend fun setThemeMode(mode: AppThemeMode) {
+        context.deviceDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
     suspend fun clearSessionSelection() {
         context.deviceDataStore.edit {
             it.remove(Keys.SELECTED_BUSINESS_ID)
             it.remove(Keys.SELECTED_MEMBER_ID)
+            // Intentionally preserve THEME_MODE across sign-out
         }
     }
 

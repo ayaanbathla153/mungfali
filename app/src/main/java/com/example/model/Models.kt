@@ -48,10 +48,35 @@ enum class EntryStatus {
     }
 }
 
+enum class SaleType {
+    PACKED, RAW;
+    companion object {
+        fun fromRaw(raw: String?): SaleType = entries.firstOrNull { it.name == raw } ?: PACKED
+    }
+}
+
 enum class PaymentDirection {
     SUPPLIER_PAYMENT, RETAILER_RECEIPT;
     companion object {
         fun fromRaw(raw: String?): PaymentDirection = entries.firstOrNull { it.name == raw } ?: RETAILER_RECEIPT
+    }
+}
+
+/**
+ * Explicit accounting account classification for cash/bank reconciliation:
+ * - CASH -> Physical cash drawer (Cash in Hand)
+ * - BANK -> UPI, Bank Transfer, Cheque (Bank Account)
+ * - OTHER -> Non-cash/non-bank settlement (tracked separately; never silently merged into Bank)
+ */
+enum class PaymentAccount {
+    CASH, BANK, OTHER;
+    companion object {
+        fun fromRaw(raw: String?): PaymentAccount? = entries.firstOrNull { it.name == raw }
+        fun fromMode(mode: PaymentMode): PaymentAccount = when (mode) {
+            PaymentMode.CASH -> CASH
+            PaymentMode.UPI, PaymentMode.BANK_TRANSFER, PaymentMode.CHEQUE -> BANK
+            PaymentMode.OTHER -> OTHER
+        }
     }
 }
 
@@ -62,8 +87,19 @@ enum class PaymentMode {
     }
 }
 
-enum class ExpenseBucket {
-    DIRECT_PURCHASE, PACKING, SELLING_DISTRIBUTION, OPERATING, OTHER;
+enum class ExpensePaymentStatus {
+    PAID, PARTIALLY_PAID, UNPAID, LEGACY_REVIEW;
+    companion object {
+        fun fromRawOrNull(raw: String?): ExpensePaymentStatus? = entries.firstOrNull { it.name == raw }
+    }
+}
+
+enum class ExpenseBucket(val displayLabel: String, val examples: String) {
+    DIRECT_PURCHASE("Direct Purchase Cost", "Incoming raw transport, loading/unloading raw material, mandi charges"),
+    PACKING("Packing / Production Cost", "Batch packing labour, pouches/bags, sealing tape, packing consumables"),
+    SELLING_DISTRIBUTION("Selling & Distribution", "Outgoing delivery to retailers, sales commission, market freight"),
+    OPERATING("Operating Expense", "Shop/godown rent, electricity, general monthly staff salary"),
+    OTHER("Other Expense", "Repairs, maintenance, office/miscellaneous expenses");
     companion object {
         fun fromRaw(raw: String?): ExpenseBucket = entries.firstOrNull { it.name == raw } ?: OPERATING
     }
@@ -79,9 +115,13 @@ enum class StockType {
 enum class MovementType {
     PURCHASE_RECEIVED,
     PACKING_CONSUMPTION,
+    PACKING_RECOVERABLE_RETURN,
     FINISHED_PRODUCED,
+    DEFECTIVE_PACKETS,
     SALE_DISPATCHED,
+    RAW_SALE_DISPATCHED,
     SALES_RETURN,
+    RAW_SALES_RETURN,
     PURCHASE_RETURN,
     WASTAGE,
     STOCK_ADJUSTMENT,
@@ -92,7 +132,7 @@ enum class MovementType {
 }
 
 enum class ReturnType {
-    PURCHASE_RETURN, SALE_RETURN;
+    PURCHASE_RETURN, SALE_RETURN, RAW_SALE_RETURN;
     companion object {
         fun fromRaw(raw: String?): ReturnType = entries.firstOrNull { it.name == raw } ?: SALE_RETURN
     }
@@ -113,13 +153,15 @@ enum class SyncStatus {
 }
 
 val DEFAULT_EXPENSE_CATEGORIES = listOf(
-    "Transportation",
+    "Incoming Raw Transport",
     "Loading / Unloading",
-    "Labour",
+    "Batch Packing Labour",
     "Packaging Material",
-    "Electricity",
-    "Rent",
+    "Retailer Delivery Transport",
     "Commission",
+    "Rent",
+    "Electricity",
+    "General Monthly Salary",
     "Repairs",
     "Miscellaneous"
 )
@@ -143,6 +185,7 @@ data class Business(
     val openingRawStockValuePaise: Long = 0L,
     val openingCashPaise: Long = 0L,
     val openingBankPaise: Long = 0L,
+    val openingBalancesAsOfMillis: Long = 0L, // Transactions strictly before this cutoff are excluded from cash/bank when opening balance is set
     val allowNegativeStockOverride: Boolean = false,
     val language: String = AppLanguage.EN.name,
     val expenseCategories: List<String> = DEFAULT_EXPENSE_CATEGORIES,
@@ -281,9 +324,10 @@ data class PurchaseRecord(
     val bagCount: Long = 0L,
     val basicAmountPaise: Long = 0L,
     val additionalCostPaise: Long = 0L,
+    val additionalCostPaidSeparately: Boolean = false,
     val discountPaise: Long = 0L,
-    val finalAmountPaise: Long = 0L,
-    val landedCostPaise: Long = 0L,
+    val finalAmountPaise: Long = 0L,     // Amount payable to supplier (excludes transport paid separately to third-party transporter)
+    val landedCostPaise: Long = 0L,      // True inventory valuation cost (always includes additionalCostPaise)
     val paidNowPaise: Long = 0L,
     val paymentMode: String = PaymentMode.CASH.name,
     val notes: String = "",
@@ -299,6 +343,24 @@ data class PurchaseRecord(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+/**
+ * Individual product variant output inside a Smart Multi-Variant Packing Batch.
+ */
+@Keep
+@IgnoreExtraProperties
+data class PackingVariantLine(
+    val productId: String = "",
+    val productName: String = "",
+    val packetWeightGrams: Long = 0L,
+    val packetsProduced: Long = 0L,
+    val defectivePackets: Long = 0L,
+    val expectedRawGrams: Long = 0L,
+    val packagingCostPaise: Long = 0L,
+    val allocatedRawCostPaise: Long = 0L,
+    val allocatedTotalCostPaise: Long = 0L,
+    val costPerPacketPaise: Long = 0L
+)
+
 @Keep
 @IgnoreExtraProperties
 data class PackingBatchRecord(
@@ -308,19 +370,30 @@ data class PackingBatchRecord(
     val batchCode: String = "",
     val dateMillis: Long = 0L,
     val rawLotPurchaseId: String = "",
-    val rawConsumedGrams: Long = 0L,
-    val productId: String = "",
-    val productName: String = "",
-    val packetWeightGrams: Long = 0L,
-    val packetsProduced: Long = 0L,
-    val finishedNetGrams: Long = 0L,
-    val wastageGrams: Long = 0L,
+    val rawConsumedGrams: Long = 0L,             // Net actual raw material consumed from raw stock
+    val productId: String = "",                  // Primary productId (or "MULTI" for multi-variant batches)
+    val productName: String = "",                // Summary display name
+    val packetWeightGrams: Long = 0L,            // Single-variant weight (backward compatible)
+    val packetsProduced: Long = 0L,              // Total good saleable packets across all variants
+    val finishedNetGrams: Long = 0L,             // Total finished good weight across all variants
+    val wastageGrams: Long = 0L,                 // Unrecoverable production loss (net raw consumed - finished net)
     val rawMaterialCostPaise: Long = 0L,
     val packagingCostPaise: Long = 0L,
     val labourCostPaise: Long = 0L,
     val otherPackingCostPaise: Long = 0L,
     val totalBatchCostPaise: Long = 0L,
     val costPerPacketPaise: Long = 0L,
+    // Smart Multi-Variant & Variance fields (backward-compatible defaults for legacy records)
+    val variants: List<PackingVariantLine> = emptyList(),
+    val expectedRawGrams: Long = 0L,
+    val extraRawUsageGrams: Long = 0L,
+    val recoverableUnusedRawGrams: Long = 0L,
+    val spillageLossGrams: Long = 0L,
+    val otherLossGrams: Long = 0L,
+    val defectivePacketsTotal: Long = 0L,
+    val varianceGrams: Long = 0L,
+    val varianceReason: String = "",
+    val editedFromBatchId: String = "",
     val notes: String = "",
     val status: String = EntryStatus.POSTED.name,
     val reversalReason: String = "",
@@ -332,7 +405,30 @@ data class PackingBatchRecord(
     val deviceId: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    /**
+     * Backward-compatible accessor: returns variant lines for multi-variant batches,
+     * or synthesizes a single variant line from legacy single-product fields.
+     */
+    fun effectiveVariants(): List<PackingVariantLine> {
+        if (variants.isNotEmpty()) return variants
+        if (productId.isBlank() || packetsProduced <= 0L) return emptyList()
+        return listOf(
+            PackingVariantLine(
+                productId = productId,
+                productName = productName,
+                packetWeightGrams = packetWeightGrams,
+                packetsProduced = packetsProduced,
+                defectivePackets = defectivePacketsTotal,
+                expectedRawGrams = if (expectedRawGrams > 0L) expectedRawGrams else packetsProduced * packetWeightGrams,
+                packagingCostPaise = packagingCostPaise,
+                allocatedRawCostPaise = rawMaterialCostPaise,
+                allocatedTotalCostPaise = totalBatchCostPaise,
+                costPerPacketPaise = costPerPacketPaise
+            )
+        )
+    }
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -352,11 +448,17 @@ data class SaleRecord(
     @DocumentId val id: String = "",
     val businessId: String = "",
     val memberUids: List<String> = emptyList(),
+    val saleType: String = SaleType.PACKED.name, // PACKED (default for legacy docs) or RAW
     val invoiceNumber: String = "",
     val retailerId: String = "",
     val retailerName: String = "",
     val dateMillis: Long = 0L,
-    val items: List<SaleLineItem> = emptyList(),
+    val items: List<SaleLineItem> = emptyList(), // Used when saleType == PACKED
+    // Raw sale fields (used when saleType == RAW; default 0 for legacy PACKED sales)
+    val rawQuantityGrams: Long = 0L,
+    val rawRateBasis: String = RateBasis.PER_KG.name,
+    val rawRateInputPaise: Long = 0L,
+    val rawRatePerKgPaise: Long = 0L,
     val totalPackets: Long = 0L,
     val totalWeightGrams: Long = 0L,
     val grossAmountPaise: Long = 0L,
@@ -394,6 +496,7 @@ data class PaymentRecord(
     val dateMillis: Long = 0L,
     val amountPaise: Long = 0L,
     val mode: String = PaymentMode.CASH.name,
+    val account: String = "", // Explicit CASH/BANK/OTHER; falls back to PaymentAccount.fromMode(mode) on legacy docs
     val referenceNumber: String = "",
     val linkedInvoiceId: String = "",
     val allocatedAmountPaise: Long = 0L,
@@ -408,7 +511,11 @@ data class PaymentRecord(
     val deviceId: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun resolvedAccount(): PaymentAccount {
+        return PaymentAccount.fromRaw(account) ?: PaymentAccount.fromMode(PaymentMode.fromRaw(mode))
+    }
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -425,7 +532,10 @@ data class ExpenseRecord(
     val partyId: String = "",
     val partyName: String = "",
     val linkedRecordId: String = "",
-    val includedInBatchCost: Boolean = false,
+    val includedInBatchCost: Boolean = false, // Controls P&L deduplication ONLY; never suppresses actual cash/bank payments!
+    // Separated payment tracking (empty paymentStatus on legacy records triggers LEGACY_REVIEW instead of guessing)
+    val paymentStatus: String = "",
+    val paidAmountPaise: Long = 0L,
     val status: String = EntryStatus.POSTED.name,
     val reversalReason: String = "",
     val createdByUid: String = "",
@@ -437,6 +547,42 @@ data class ExpenseRecord(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+/**
+ * Separate Expense Payment ledger: every actual cash/bank outflow against an ExpenseRecord
+ * has a unique immutable record so partial payments, pay-later bills, and reversals are exact.
+ */
+@Keep
+@IgnoreExtraProperties
+data class ExpensePaymentRecord(
+    @DocumentId val id: String = "",
+    val businessId: String = "",
+    val memberUids: List<String> = emptyList(),
+    val expenseId: String = "",
+    val expenseCategory: String = "",
+    val partyId: String = "",
+    val partyName: String = "",
+    val dateMillis: Long = 0L,
+    val amountPaise: Long = 0L,
+    val mode: String = PaymentMode.CASH.name,
+    val account: String = "",
+    val referenceNumber: String = "",
+    val description: String = "",
+    val status: String = EntryStatus.POSTED.name,
+    val reversalReason: String = "",
+    val createdByUid: String = "",
+    val createdByMemberId: String = "",
+    val createdByMemberName: String = "",
+    val updatedByMemberId: String = "",
+    val updatedByMemberName: String = "",
+    val deviceId: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun resolvedAccount(): PaymentAccount {
+        return PaymentAccount.fromRaw(account) ?: PaymentAccount.fromMode(PaymentMode.fromRaw(mode))
+    }
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -454,6 +600,7 @@ data class InventoryMovementRecord(
     val costPaise: Long = 0L,
     val linkedRecordId: String = "",
     val reason: String = "",
+    val status: String = EntryStatus.POSTED.name,
     val createdByUid: String = "",
     val createdByMemberId: String = "",
     val createdByMemberName: String = "",

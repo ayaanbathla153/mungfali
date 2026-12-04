@@ -28,6 +28,8 @@ import com.example.R
 import com.example.auth.AuthManager
 import com.example.model.AppLanguage
 import com.example.ui.components.KhataCard
+import com.example.ui.components.KhataErrorBanner
+import com.example.ui.components.khataTextFieldColors
 
 @Composable
 fun AuthScreen(
@@ -51,7 +53,7 @@ fun AuthScreen(
         )
     }
 
-    Scaffold { padding ->
+    Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -71,7 +73,7 @@ fun AuthScreen(
             Text(
                 text = "Mungfali Khata",
                 style = MaterialTheme.typography.headlineLarge,
-                color = MaterialTheme.colorScheme.primary
+                color = MaterialTheme.colorScheme.onBackground
             )
             Spacer(Modifier.height(6.dp))
             Text(
@@ -109,7 +111,7 @@ fun AuthScreen(
                     .widthIn(max = 420.dp)
                     .height(56.dp)
                     .testTag("google_sign_in_button"),
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(12.dp)
             ) {
                 if (isLoading) {
                     CircularProgressIndicator(
@@ -125,12 +127,11 @@ fun AuthScreen(
             }
 
             if (errorMessage != null) {
-                Spacer(Modifier.height(14.dp))
-                Text(
-                    text = errorMessage!!,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodyMedium,
-                    textAlign = TextAlign.Center
+                Spacer(Modifier.height(16.dp))
+                KhataErrorBanner(
+                    title = "Sign-In Failed",
+                    messages = listOf(errorMessage!!),
+                    modifier = Modifier.widthIn(max = 420.dp)
                 )
             }
         }
@@ -161,7 +162,7 @@ fun BusinessOnboardingScreen(
     var language by remember { mutableStateOf(AppLanguage.EN) }
     var pairingCode by remember { mutableStateOf("") }
 
-    Scaffold { padding ->
+    Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -179,7 +180,7 @@ fun BusinessOnboardingScreen(
                     Text(
                         text = "Setup Your Khata",
                         style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.primary
+                        color = MaterialTheme.colorScheme.onBackground
                     )
                     TextButton(onClick = onSignOutClick) { Text("Sign Out") }
                 }
@@ -209,7 +210,10 @@ fun BusinessOnboardingScreen(
                 Spacer(Modifier.height(16.dp))
 
                 if (statusMessage != null) {
-                    KhataCard(containerColor = MaterialTheme.colorScheme.primaryContainer) {
+                    KhataCard(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        borderColor = MaterialTheme.colorScheme.primary
+                    ) {
                         Text(statusMessage, color = MaterialTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.Medium)
                     }
                     Spacer(Modifier.height(14.dp))
@@ -223,6 +227,7 @@ fun BusinessOnboardingScreen(
                             label = { Text("Business Name *") },
                             placeholder = { Text("e.g. Sharma Mungfali Bhandar") },
                             singleLine = true,
+                            colors = khataTextFieldColors(),
                             modifier = Modifier.fillMaxWidth().testTag("setup_business_name")
                         )
                         Spacer(Modifier.height(12.dp))
@@ -232,6 +237,7 @@ fun BusinessOnboardingScreen(
                             label = { Text("Owner Name *") },
                             placeholder = { Text("e.g. Ramesh Ji") },
                             singleLine = true,
+                            colors = khataTextFieldColors(),
                             modifier = Modifier.fillMaxWidth().testTag("setup_owner_name")
                         )
                         Spacer(Modifier.height(12.dp))
@@ -241,6 +247,7 @@ fun BusinessOnboardingScreen(
                             label = { Text("Phone Number (optional)") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                             singleLine = true,
+                            colors = khataTextFieldColors(),
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(Modifier.height(12.dp))
@@ -249,6 +256,7 @@ fun BusinessOnboardingScreen(
                             onValueChange = { address = it },
                             label = { Text("Address / Mandi (optional)") },
                             singleLine = true,
+                            colors = khataTextFieldColors(),
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(Modifier.height(12.dp))
@@ -259,10 +267,11 @@ fun BusinessOnboardingScreen(
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                             singleLine = true,
+                            colors = khataTextFieldColors(),
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(Modifier.height(14.dp))
-                        Text("Language / भाषा", style = MaterialTheme.typography.labelLarge)
+                        Text("Language / भाषा", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
                         Spacer(Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             FilterChip(
@@ -308,6 +317,7 @@ fun BusinessOnboardingScreen(
                             label = { Text("One-Time Pairing Code") },
                             placeholder = { Text("e.g. MK7A92BC") },
                             singleLine = true,
+                            colors = khataTextFieldColors(),
                             modifier = Modifier.fillMaxWidth().testTag("pairing_code_input")
                         )
                         Spacer(Modifier.height(16.dp))

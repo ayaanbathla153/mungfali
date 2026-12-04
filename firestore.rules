@@ -94,6 +94,7 @@ service cloud.firestore {
         (!('openingRawStockValuePaise' in data) || (data.openingRawStockValuePaise is int && data.openingRawStockValuePaise >= 0)) &&
         (!('openingCashPaise' in data) || data.openingCashPaise is int) &&
         (!('openingBankPaise' in data) || data.openingBankPaise is int) &&
+        (!('openingBalancesAsOfMillis' in data) || (data.openingBalancesAsOfMillis is int && data.openingBalancesAsOfMillis >= 0)) &&
         (!('allowNegativeStockOverride' in data) || data.allowNegativeStockOverride is bool) &&
         data.language in ['EN', 'HI'] &&
         (!('expenseCategories' in data) || isValidStringList(data.expenseCategories, 30)) &&
@@ -196,6 +197,7 @@ service cloud.firestore {
         (!('bagCount' in data) || (data.bagCount is int && data.bagCount >= 0)) &&
         data.basicAmountPaise is int && data.basicAmountPaise >= 0 &&
         data.additionalCostPaise is int && data.additionalCostPaise >= 0 &&
+        (!('additionalCostPaidSeparately' in data) || data.additionalCostPaidSeparately is bool) &&
         data.discountPaise is int && data.discountPaise >= 0 &&
         data.finalAmountPaise is int && data.finalAmountPaise >= 0 &&
         data.landedCostPaise is int && data.landedCostPaise >= 0 &&
@@ -216,7 +218,7 @@ service cloud.firestore {
         data.rawConsumedGrams is int && data.rawConsumedGrams > 0 &&
         isNonEmptyString(data.productId, 128) &&
         isNonEmptyString(data.productName, 120) &&
-        data.packetWeightGrams is int && data.packetWeightGrams > 0 &&
+        data.packetWeightGrams is int && data.packetWeightGrams >= 0 &&
         data.packetsProduced is int && data.packetsProduced > 0 &&
         data.finishedNetGrams is int && data.finishedNetGrams > 0 &&
         data.wastageGrams is int &&
@@ -226,6 +228,16 @@ service cloud.firestore {
         data.otherPackingCostPaise is int && data.otherPackingCostPaise >= 0 &&
         data.totalBatchCostPaise is int && data.totalBatchCostPaise >= 0 &&
         data.costPerPacketPaise is int && data.costPerPacketPaise >= 0 &&
+        (!('variants' in data) || (data.variants is list && data.variants.size() <= 40)) &&
+        (!('expectedRawGrams' in data) || (data.expectedRawGrams is int && data.expectedRawGrams >= 0)) &&
+        (!('extraRawUsageGrams' in data) || (data.extraRawUsageGrams is int && data.extraRawUsageGrams >= 0)) &&
+        (!('recoverableUnusedRawGrams' in data) || (data.recoverableUnusedRawGrams is int && data.recoverableUnusedRawGrams >= 0)) &&
+        (!('spillageLossGrams' in data) || (data.spillageLossGrams is int && data.spillageLossGrams >= 0)) &&
+        (!('otherLossGrams' in data) || (data.otherLossGrams is int && data.otherLossGrams >= 0)) &&
+        (!('defectivePacketsTotal' in data) || (data.defectivePacketsTotal is int && data.defectivePacketsTotal >= 0)) &&
+        (!('varianceGrams' in data) || data.varianceGrams is int) &&
+        isOptString(data, 'varianceReason', 300) &&
+        isOptString(data, 'editedFromBatchId', 128) &&
         isOptString(data, 'notes', 500) &&
         data.status in ['POSTED', 'REVERSED'] &&
         isOptString(data, 'reversalReason', 300) &&
@@ -235,12 +247,18 @@ service cloud.firestore {
 
     function isValidSale(data, businessId) {
       return hasValidAuditBase(data, businessId) &&
+        (!('saleType' in data) || data.saleType in ['PACKED', 'RAW']) &&
         isNonEmptyString(data.invoiceNumber, 64) &&
         isNonEmptyString(data.retailerId, 128) &&
         isNonEmptyString(data.retailerName, 120) &&
         data.dateMillis is int && data.dateMillis > 0 &&
-        data.items is list && data.items.size() >= 1 && data.items.size() <= 30 &&
-        data.totalPackets is int && data.totalPackets > 0 &&
+        data.items is list && data.items.size() <= 30 &&
+        ((('saleType' in data) && data.saleType == 'RAW') ? (data.rawQuantityGrams is int && data.rawQuantityGrams > 0 && data.totalWeightGrams > 0) : (data.items.size() >= 1 && data.totalPackets > 0)) &&
+        (!('rawQuantityGrams' in data) || (data.rawQuantityGrams is int && data.rawQuantityGrams >= 0)) &&
+        (!('rawRateBasis' in data) || data.rawRateBasis in ['PER_KG', 'PER_QUINTAL']) &&
+        (!('rawRateInputPaise' in data) || (data.rawRateInputPaise is int && data.rawRateInputPaise >= 0)) &&
+        (!('rawRatePerKgPaise' in data) || (data.rawRatePerKgPaise is int && data.rawRatePerKgPaise >= 0)) &&
+        data.totalPackets is int && data.totalPackets >= 0 &&
         data.totalWeightGrams is int && data.totalWeightGrams > 0 &&
         data.grossAmountPaise is int && data.grossAmountPaise >= 0 &&
         data.discountPaise is int && data.discountPaise >= 0 &&
@@ -267,6 +285,7 @@ service cloud.firestore {
         data.dateMillis is int && data.dateMillis > 0 &&
         data.amountPaise is int && data.amountPaise > 0 &&
         data.mode in ['CASH', 'UPI', 'BANK_TRANSFER', 'CHEQUE', 'OTHER'] &&
+        (!('account' in data) || data.account in ['', 'CASH', 'BANK', 'OTHER']) &&
         isOptString(data, 'referenceNumber', 80) &&
         isOptString(data, 'linkedInvoiceId', 128) &&
         data.allocatedAmountPaise is int && data.allocatedAmountPaise >= 0 && data.allocatedAmountPaise <= data.amountPaise &&
@@ -289,6 +308,26 @@ service cloud.firestore {
         isOptString(data, 'partyName', 120) &&
         isOptString(data, 'linkedRecordId', 128) &&
         data.includedInBatchCost is bool &&
+        (!('paymentStatus' in data) || data.paymentStatus in ['', 'PAID', 'PARTIALLY_PAID', 'UNPAID', 'LEGACY_REVIEW']) &&
+        (!('paidAmountPaise' in data) || (data.paidAmountPaise is int && data.paidAmountPaise >= 0)) &&
+        data.status in ['POSTED', 'REVERSED'] &&
+        isOptString(data, 'reversalReason', 300) &&
+        isOptString(data, 'updatedByMemberId', 128) &&
+        isOptString(data, 'updatedByMemberName', 80);
+    }
+
+    function isValidExpensePayment(data, businessId) {
+      return hasValidAuditBase(data, businessId) &&
+        isNonEmptyString(data.expenseId, 128) &&
+        isOptString(data, 'expenseCategory', 80) &&
+        isOptString(data, 'partyId', 128) &&
+        isOptString(data, 'partyName', 120) &&
+        data.dateMillis is int && data.dateMillis > 0 &&
+        data.amountPaise is int && data.amountPaise > 0 &&
+        data.mode in ['CASH', 'UPI', 'BANK_TRANSFER', 'CHEQUE', 'OTHER'] &&
+        (!('account' in data) || data.account in ['', 'CASH', 'BANK', 'OTHER']) &&
+        isOptString(data, 'referenceNumber', 80) &&
+        isOptString(data, 'description', 300) &&
         data.status in ['POSTED', 'REVERSED'] &&
         isOptString(data, 'reversalReason', 300) &&
         isOptString(data, 'updatedByMemberId', 128) &&
@@ -299,19 +338,20 @@ service cloud.firestore {
       return hasValidAuditBase(data, businessId) &&
         data.dateMillis is int && data.dateMillis > 0 &&
         data.stockType in ['RAW', 'FINISHED', 'PACKAGING'] &&
-        data.movementType in ['PURCHASE_RECEIVED', 'PACKING_CONSUMPTION', 'FINISHED_PRODUCED', 'SALE_DISPATCHED', 'SALES_RETURN', 'PURCHASE_RETURN', 'WASTAGE', 'STOCK_ADJUSTMENT', 'OPENING_STOCK'] &&
+        data.movementType in ['PURCHASE_RECEIVED', 'PACKING_CONSUMPTION', 'PACKING_RECOVERABLE_RETURN', 'FINISHED_PRODUCED', 'DEFECTIVE_PACKETS', 'SALE_DISPATCHED', 'RAW_SALE_DISPATCHED', 'SALES_RETURN', 'RAW_SALES_RETURN', 'PURCHASE_RETURN', 'WASTAGE', 'STOCK_ADJUSTMENT', 'OPENING_STOCK'] &&
         isOptString(data, 'productId', 128) &&
         isOptString(data, 'productName', 120) &&
         data.quantityGramsDelta is int &&
         data.packetsDelta is int &&
         data.costPaise is int &&
         isOptString(data, 'linkedRecordId', 128) &&
-        isOptString(data, 'reason', 300);
+        isOptString(data, 'reason', 300) &&
+        (!('status' in data) || data.status in ['POSTED', 'REVERSED']);
     }
 
     function isValidReturnRecord(data, businessId) {
       return hasValidAuditBase(data, businessId) &&
-        data.returnType in ['PURCHASE_RETURN', 'SALE_RETURN'] &&
+        data.returnType in ['PURCHASE_RETURN', 'SALE_RETURN', 'RAW_SALE_RETURN'] &&
         isNonEmptyString(data.partyId, 128) &&
         isNonEmptyString(data.partyName, 120) &&
         isOptString(data, 'linkedRecordId', 128) &&
@@ -434,7 +474,7 @@ service cloud.firestore {
         isValidBusiness(incoming()) &&
         incoming().ownerUid == request.auth.uid &&
         incoming().keys().hasAll(['name', 'ownerUid', 'memberUids', 'adminUids', 'defaultWeightUnit', 'costingMethod', 'gstEnabled', 'language', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['name', 'address', 'phone', 'ownerUid', 'memberUids', 'adminUids', 'defaultWeightUnit', 'costingMethod', 'gstEnabled', 'gstin', 'defaultGstBasisPoints', 'openingRawStockGrams', 'openingRawStockValuePaise', 'openingCashPaise', 'openingBankPaise', 'allowNegativeStockOverride', 'language', 'expenseCategories', 'sheetsWebhookUrl', 'sheetsSpreadsheetId', 'activeSeasonId', 'overdueDaysThreshold', 'createdAt', 'updatedAt']);
+        incoming().keys().hasOnly(['name', 'address', 'phone', 'ownerUid', 'memberUids', 'adminUids', 'defaultWeightUnit', 'costingMethod', 'gstEnabled', 'gstin', 'defaultGstBasisPoints', 'openingRawStockGrams', 'openingRawStockValuePaise', 'openingCashPaise', 'openingBankPaise', 'openingBalancesAsOfMillis', 'allowNegativeStockOverride', 'language', 'expenseCategories', 'sheetsWebhookUrl', 'sheetsSpreadsheetId', 'activeSeasonId', 'overdueDaysThreshold', 'createdAt', 'updatedAt']);
 
       allow update: if isSignedIn() &&
         isValidId(businessId) &&
@@ -442,7 +482,7 @@ service cloud.firestore {
         incoming().ownerUid == existing().ownerUid &&
         incoming().createdAt == existing().createdAt &&
         request.auth.uid in existing().adminUids &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'address', 'phone', 'memberUids', 'adminUids', 'defaultWeightUnit', 'costingMethod', 'gstEnabled', 'gstin', 'defaultGstBasisPoints', 'openingRawStockGrams', 'openingRawStockValuePaise', 'openingCashPaise', 'openingBankPaise', 'allowNegativeStockOverride', 'language', 'expenseCategories', 'sheetsWebhookUrl', 'sheetsSpreadsheetId', 'activeSeasonId', 'overdueDaysThreshold', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'address', 'phone', 'memberUids', 'adminUids', 'defaultWeightUnit', 'costingMethod', 'gstEnabled', 'gstin', 'defaultGstBasisPoints', 'openingRawStockGrams', 'openingRawStockValuePaise', 'openingCashPaise', 'openingBankPaise', 'openingBalancesAsOfMillis', 'allowNegativeStockOverride', 'language', 'expenseCategories', 'sheetsWebhookUrl', 'sheetsSpreadsheetId', 'activeSeasonId', 'overdueDaysThreshold', 'updatedAt']);
 
       allow delete: if false;
 
@@ -607,7 +647,7 @@ service cloud.firestore {
           isValidPurchase(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
           incoming().status == 'POSTED' &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'billNumber', 'supplierId', 'supplierName', 'dateMillis', 'grossGrams', 'deductionGrams', 'acceptedGrams', 'inputUnit', 'rateBasis', 'rateInputPaise', 'ratePerKgPaise', 'bagCount', 'basicAmountPaise', 'additionalCostPaise', 'discountPaise', 'finalAmountPaise', 'landedCostPaise', 'paidNowPaise', 'paymentMode', 'notes', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'billNumber', 'supplierId', 'supplierName', 'dateMillis', 'grossGrams', 'deductionGrams', 'acceptedGrams', 'inputUnit', 'rateBasis', 'rateInputPaise', 'ratePerKgPaise', 'bagCount', 'basicAmountPaise', 'additionalCostPaise', 'additionalCostPaidSeparately', 'discountPaise', 'finalAmountPaise', 'landedCostPaise', 'paidNowPaise', 'paymentMode', 'notes', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
           isBusinessMember(businessId);
 
         allow update: if isSignedIn() &&
@@ -626,7 +666,7 @@ service cloud.firestore {
         allow delete: if false;
       }
 
-      // --- PACKING BATCHES (Append-only; Owner can reverse) ---
+      // --- PACKING BATCHES (Append-only; Owner can reverse/replace) ---
       match /packingBatches/{batchId} {
         allow get: if isSignedIn() && isValidId(batchId) && request.auth.uid in existing().memberUids;
         allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
@@ -636,7 +676,7 @@ service cloud.firestore {
           isValidPackingBatch(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
           incoming().status == 'POSTED' &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'batchCode', 'dateMillis', 'rawLotPurchaseId', 'rawConsumedGrams', 'productId', 'productName', 'packetWeightGrams', 'packetsProduced', 'finishedNetGrams', 'wastageGrams', 'rawMaterialCostPaise', 'packagingCostPaise', 'labourCostPaise', 'otherPackingCostPaise', 'totalBatchCostPaise', 'costPerPacketPaise', 'notes', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'batchCode', 'dateMillis', 'rawLotPurchaseId', 'rawConsumedGrams', 'productId', 'productName', 'packetWeightGrams', 'packetsProduced', 'finishedNetGrams', 'wastageGrams', 'rawMaterialCostPaise', 'packagingCostPaise', 'labourCostPaise', 'otherPackingCostPaise', 'totalBatchCostPaise', 'costPerPacketPaise', 'variants', 'expectedRawGrams', 'extraRawUsageGrams', 'recoverableUnusedRawGrams', 'spillageLossGrams', 'otherLossGrams', 'defectivePacketsTotal', 'varianceGrams', 'varianceReason', 'editedFromBatchId', 'notes', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
           isBusinessMember(businessId);
 
         allow update: if isSignedIn() &&
@@ -655,7 +695,7 @@ service cloud.firestore {
         allow delete: if false;
       }
 
-      // --- SALES (Append-only; Owner can reverse) ---
+      // --- SALES (Packed & Raw — Append-only; Owner can reverse) ---
       match /sales/{saleId} {
         allow get: if isSignedIn() && isValidId(saleId) && request.auth.uid in existing().memberUids;
         allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
@@ -665,7 +705,7 @@ service cloud.firestore {
           isValidSale(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
           incoming().status == 'POSTED' &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'invoiceNumber', 'retailerId', 'retailerName', 'dateMillis', 'items', 'totalPackets', 'totalWeightGrams', 'grossAmountPaise', 'discountPaise', 'deliveryChargePaise', 'taxPaise', 'netSaleAmountPaise', 'grandTotalPaise', 'receivedNowPaise', 'paymentMode', 'cogsPaise', 'negativeStockOverride', 'notes', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'saleType', 'invoiceNumber', 'retailerId', 'retailerName', 'dateMillis', 'items', 'rawQuantityGrams', 'rawRateBasis', 'rawRateInputPaise', 'rawRatePerKgPaise', 'totalPackets', 'totalWeightGrams', 'grossAmountPaise', 'discountPaise', 'deliveryChargePaise', 'taxPaise', 'netSaleAmountPaise', 'grandTotalPaise', 'receivedNowPaise', 'paymentMode', 'cogsPaise', 'negativeStockOverride', 'notes', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
           isBusinessMember(businessId);
 
         allow update: if isSignedIn() &&
@@ -694,7 +734,7 @@ service cloud.firestore {
           isValidPayment(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
           incoming().status == 'POSTED' &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'direction', 'partyId', 'partyName', 'dateMillis', 'amountPaise', 'mode', 'referenceNumber', 'linkedInvoiceId', 'allocatedAmountPaise', 'notes', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'direction', 'partyId', 'partyName', 'dateMillis', 'amountPaise', 'mode', 'account', 'referenceNumber', 'linkedInvoiceId', 'allocatedAmountPaise', 'notes', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
           isBusinessMember(businessId);
 
         allow update: if isSignedIn() &&
@@ -713,7 +753,7 @@ service cloud.firestore {
         allow delete: if false;
       }
 
-      // --- EXPENSES (Append-only; Owner can reverse) ---
+      // --- EXPENSES (Append-only cost record; payment status updates allowed; Owner can reverse) ---
       match /expenses/{expenseId} {
         allow get: if isSignedIn() && isValidId(expenseId) && request.auth.uid in existing().memberUids;
         allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
@@ -723,12 +763,42 @@ service cloud.firestore {
           isValidExpense(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
           incoming().status == 'POSTED' &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'dateMillis', 'category', 'costBucket', 'amountPaise', 'mode', 'description', 'partyId', 'partyName', 'linkedRecordId', 'includedInBatchCost', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'dateMillis', 'category', 'costBucket', 'amountPaise', 'mode', 'description', 'partyId', 'partyName', 'linkedRecordId', 'includedInBatchCost', 'paymentStatus', 'paidAmountPaise', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
           isBusinessMember(businessId);
 
         allow update: if isSignedIn() &&
           isValidId(expenseId) &&
           isValidExpense(incoming(), businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt && (
+            (isBusinessAdmin(businessId) && isMemberSyncUpdate()) ||
+            (isBusinessMember(businessId) && existing().status == 'POSTED' && incoming().status == 'POSTED' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'paidAmountPaise', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+            (isBusinessAdmin(businessId) && existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
+              isNonEmptyString(incoming().reversalReason, 300) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
+          );
+
+        allow delete: if false;
+      }
+
+      // --- EXPENSE PAYMENTS (Dedicated cash/bank outflow ledger for expenses) ---
+      match /expensePayments/{expensePaymentId} {
+        allow get: if isSignedIn() && isValidId(expensePaymentId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(expensePaymentId) &&
+          isValidExpensePayment(incoming(), businessId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().status == 'POSTED' &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'expenseId', 'expenseCategory', 'partyId', 'partyName', 'dateMillis', 'amountPaise', 'mode', 'account', 'referenceNumber', 'description', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          isBusinessMember(businessId);
+
+        allow update: if isSignedIn() &&
+          isValidId(expensePaymentId) &&
+          isValidExpensePayment(incoming(), businessId) &&
           incoming().businessId == existing().businessId &&
           incoming().createdByUid == existing().createdByUid &&
           incoming().createdAt == existing().createdAt &&
@@ -742,7 +812,7 @@ service cloud.firestore {
         allow delete: if false;
       }
 
-      // --- INVENTORY MOVEMENTS (Immutable append-only ledger) ---
+      // --- INVENTORY MOVEMENTS (Immutable append-only ledger; Owner can mark reversed) ---
       match /inventoryMovements/{movementId} {
         allow get: if isSignedIn() && isValidId(movementId) && request.auth.uid in existing().memberUids;
         allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
@@ -751,7 +821,7 @@ service cloud.firestore {
           isValidId(movementId) &&
           isValidInventoryMovement(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'dateMillis', 'stockType', 'movementType', 'productId', 'productName', 'quantityGramsDelta', 'packetsDelta', 'costPaise', 'linkedRecordId', 'reason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'dateMillis', 'stockType', 'movementType', 'productId', 'productName', 'quantityGramsDelta', 'packetsDelta', 'costPaise', 'linkedRecordId', 'reason', 'status', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
           isBusinessMember(businessId);
 
         allow update: if isSignedIn() &&
@@ -760,8 +830,10 @@ service cloud.firestore {
           incoming().businessId == existing().businessId &&
           incoming().createdByUid == existing().createdByUid &&
           incoming().createdAt == existing().createdAt &&
-          isBusinessAdmin(businessId) &&
-          isMemberSyncUpdate();
+          isBusinessAdmin(businessId) && (
+            isMemberSyncUpdate() ||
+            (incoming().status == 'REVERSED' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          );
 
         allow delete: if false;
       }
