@@ -21,6 +21,7 @@ data class PackingVariantInput(
     val product: ProductRecord,
     val packetsProduced: Long,
     val defectivePackets: Long = 0L,
+    val rawMaterialCostPerPacketPaise: Long? = null,
     val packagingCostOverridePaise: Long? = null,
     val packagingCostPerPacketPaise: Long? = null,
     val labourCostPerPacketPaise: Long = 0L
@@ -47,6 +48,7 @@ data class PackingCalcResult(
     val totalBatchCostPaise: Long,
     val costPerPacketPaise: Long,
     val variants: List<PackingVariantLine> = emptyList(),
+    val rawCostOverridden: Boolean = false,
     val wastageWarning: String? = null,
     val requiresVarianceReason: Boolean = false
 )

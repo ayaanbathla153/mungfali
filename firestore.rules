@@ -53,8 +53,11 @@ service cloud.firestore {
 
     function isBusinessAdmin(businessId) {
       return isSignedIn() &&
-        exists(/databases/$(database)/documents/businesses/$(businessId)) &&
-        request.auth.uid in get(/databases/$(database)/documents/businesses/$(businessId)).data.adminUids;
+        exists(/databases/$(database)/documents/businesses/$(businessId)) && (
+          request.auth.uid == get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid ||
+          ('adminUids' in get(/databases/$(database)/documents/businesses/$(businessId)).data &&
+           request.auth.uid in get(/databases/$(database)/documents/businesses/$(businessId)).data.adminUids)
+        );
     }
 
     function hasValidAuditBase(data, businessId) {
@@ -186,7 +189,9 @@ service cloud.firestore {
         isOptString(data, 'category', 80) &&
         data.packetWeightGrams is int && data.packetWeightGrams > 0 && data.packetWeightGrams <= 1000000 &&
         isOptString(data, 'packagingType', 80) &&
+        (!('defaultRawMaterialCostPerPacketPaise' in data) || (data.defaultRawMaterialCostPerPacketPaise is int && data.defaultRawMaterialCostPerPacketPaise >= 0)) &&
         data.packagingCostPerPacketPaise is int && data.packagingCostPerPacketPaise >= 0 &&
+        (!('defaultLabourCostPerPacketPaise' in data) || (data.defaultLabourCostPerPacketPaise is int && data.defaultLabourCostPerPacketPaise >= 0)) &&
         data.defaultSellingRatePaise is int && data.defaultSellingRatePaise >= 0 &&
         (!('openingPackets' in data) || (data.openingPackets is int && data.openingPackets >= 0)) &&
         (!('openingCostPerPacketPaise' in data) || (data.openingCostPerPacketPaise is int && data.openingCostPerPacketPaise >= 0)) &&
@@ -247,6 +252,7 @@ service cloud.firestore {
         (!('spillageLossGrams' in data) || (data.spillageLossGrams is int && data.spillageLossGrams >= 0)) &&
         (!('otherLossGrams' in data) || (data.otherLossGrams is int && data.otherLossGrams >= 0)) &&
         (!('defectivePacketsTotal' in data) || (data.defectivePacketsTotal is int && data.defectivePacketsTotal >= 0)) &&
+        (!('rawCostOverridden' in data) || data.rawCostOverridden is bool) &&
         (!('varianceGrams' in data) || data.varianceGrams is int) &&
         isOptString(data, 'varianceReason', 300) &&
         isOptString(data, 'editedFromBatchId', 128) &&
@@ -519,7 +525,7 @@ service cloud.firestore {
         isValidBusiness(incoming()) &&
         incoming().ownerUid == existing().ownerUid &&
         incoming().createdAt == existing().createdAt &&
-        request.auth.uid in existing().adminUids &&
+        (request.auth.uid == existing().ownerUid || ('adminUids' in existing() && request.auth.uid in existing().adminUids)) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'address', 'phone', 'memberUids', 'adminUids', 'defaultWeightUnit', 'costingMethod', 'gstEnabled', 'gstin', 'defaultGstBasisPoints', 'openingRawStockGrams', 'openingRawStockValuePaise', 'openingCashPaise', 'openingBankPaise', 'openingBalancesAsOfMillis', 'allowNegativeStockOverride', 'language', 'expenseCategories', 'sheetsWebhookUrl', 'sheetsSpreadsheetId', 'activeSeasonId', 'overdueDaysThreshold', 'updatedAt']);
 
       allow delete: if false;
@@ -659,7 +665,7 @@ service cloud.firestore {
           isValidId(productId) &&
           isValidProduct(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'name', 'category', 'packetWeightGrams', 'packagingType', 'packagingCostPerPacketPaise', 'defaultSellingRatePaise', 'openingPackets', 'openingCostPerPacketPaise', 'active', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'name', 'category', 'packetWeightGrams', 'packagingType', 'defaultRawMaterialCostPerPacketPaise', 'packagingCostPerPacketPaise', 'defaultLabourCostPerPacketPaise', 'defaultSellingRatePaise', 'openingPackets', 'openingCostPerPacketPaise', 'active', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
           isBusinessMember(businessId);
 
         allow update: if isSignedIn() &&
@@ -669,7 +675,7 @@ service cloud.firestore {
           incoming().createdByUid == existing().createdByUid &&
           incoming().createdAt == existing().createdAt && (
             (isBusinessAdmin(businessId) && isMemberSyncUpdate()) ||
-            (isBusinessMember(businessId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'packetWeightGrams', 'packagingType', 'packagingCostPerPacketPaise', 'defaultSellingRatePaise', 'openingPackets', 'openingCostPerPacketPaise', 'active', 'updatedAt']))
+            (isBusinessMember(businessId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'packetWeightGrams', 'packagingType', 'defaultRawMaterialCostPerPacketPaise', 'packagingCostPerPacketPaise', 'defaultLabourCostPerPacketPaise', 'defaultSellingRatePaise', 'openingPackets', 'openingCostPerPacketPaise', 'active', 'updatedAt']))
           );
 
         allow delete: if false;
@@ -720,7 +726,7 @@ service cloud.firestore {
           isValidPackingBatch(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
           incoming().status == 'POSTED' &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'batchCode', 'dateMillis', 'rawLotPurchaseId', 'rawConsumedGrams', 'productId', 'productName', 'packetWeightGrams', 'packetsProduced', 'finishedNetGrams', 'wastageGrams', 'rawMaterialCostPaise', 'packagingCostPaise', 'labourCostPaise', 'otherPackingCostPaise', 'totalBatchCostPaise', 'costPerPacketPaise', 'variants', 'expectedRawGrams', 'extraRawUsageGrams', 'recoverableUnusedRawGrams', 'spillageLossGrams', 'otherLossGrams', 'defectivePacketsTotal', 'varianceGrams', 'varianceReason', 'editedFromBatchId', 'notes', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'batchCode', 'dateMillis', 'rawLotPurchaseId', 'rawConsumedGrams', 'productId', 'productName', 'packetWeightGrams', 'packetsProduced', 'finishedNetGrams', 'wastageGrams', 'rawMaterialCostPaise', 'packagingCostPaise', 'labourCostPaise', 'otherPackingCostPaise', 'totalBatchCostPaise', 'costPerPacketPaise', 'variants', 'expectedRawGrams', 'extraRawUsageGrams', 'recoverableUnusedRawGrams', 'spillageLossGrams', 'otherLossGrams', 'defectivePacketsTotal', 'rawCostOverridden', 'varianceGrams', 'varianceReason', 'editedFromBatchId', 'notes', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
           isBusinessMember(businessId);
 
         allow update: if isSignedIn() &&
@@ -739,7 +745,7 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
             (existing().status == 'POSTED' && incoming().status == 'POSTED' &&
               isCorrectionVersionIncrement() &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['dateMillis', 'rawLotPurchaseId', 'rawConsumedGrams', 'productId', 'productName', 'packetWeightGrams', 'packetsProduced', 'finishedNetGrams', 'wastageGrams', 'rawMaterialCostPaise', 'packagingCostPaise', 'labourCostPaise', 'otherPackingCostPaise', 'totalBatchCostPaise', 'costPerPacketPaise', 'variants', 'expectedRawGrams', 'extraRawUsageGrams', 'recoverableUnusedRawGrams', 'spillageLossGrams', 'otherLossGrams', 'defectivePacketsTotal', 'varianceGrams', 'varianceReason', 'notes', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
+              incoming().diff(existing()).affectedKeys().hasOnly(['dateMillis', 'rawLotPurchaseId', 'rawConsumedGrams', 'productId', 'productName', 'packetWeightGrams', 'packetsProduced', 'finishedNetGrams', 'wastageGrams', 'rawMaterialCostPaise', 'packagingCostPaise', 'labourCostPaise', 'otherPackingCostPaise', 'totalBatchCostPaise', 'costPerPacketPaise', 'variants', 'expectedRawGrams', 'extraRawUsageGrams', 'recoverableUnusedRawGrams', 'spillageLossGrams', 'otherLossGrams', 'defectivePacketsTotal', 'rawCostOverridden', 'varianceGrams', 'varianceReason', 'notes', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
           );
 
         allow delete: if false;
