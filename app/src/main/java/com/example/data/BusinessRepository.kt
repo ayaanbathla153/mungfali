@@ -332,7 +332,9 @@ class BusinessRepository(
                         "category" to "Mungfali",
                         "packetWeightGrams" to weightG,
                         "packagingType" to "Pouch",
+                        "defaultRawMaterialCostPerPacketPaise" to 0L,
                         "packagingCostPerPacketPaise" to 0L,
+                        "defaultLabourCostPerPacketPaise" to 0L,
                         "defaultSellingRatePaise" to rate,
                         "openingPackets" to 0L,
                         "openingCostPerPacketPaise" to 0L,
@@ -679,7 +681,11 @@ class BusinessRepository(
                     )
                 )
             }
-            val syncId = "${col}_$partyId"
+            val syncId = if (existingId.isNullOrBlank()) {
+                "${col}_$partyId"
+            } else {
+                "${col}_${partyId}_${Formatters.generateId("u")}".take(120)
+            }
             batch.set(
                 bizRef.collection("syncQueue").document(syncId),
                 mapOf(
@@ -722,7 +728,9 @@ class BusinessRepository(
         openingCostPerPacketPaise: Long,
         active: Boolean,
         operator: MemberProfile,
-        deviceId: String
+        deviceId: String,
+        defaultRawMaterialCostPerPacketPaise: Long = 0L,
+        defaultLabourCostPerPacketPaise: Long = 0L
     ): Result<String> {
         val prodId = existingId?.takeIf { it.isNotBlank() } ?: Formatters.generateId("prd")
         val path = "businesses/${business.id}/products/$prodId"
@@ -740,7 +748,9 @@ class BusinessRepository(
                         "category" to category.trim().ifBlank { "Mungfali" }.take(80),
                         "packetWeightGrams" to packetWeightGrams,
                         "packagingType" to packagingType.trim().ifBlank { "Pouch" }.take(80),
+                        "defaultRawMaterialCostPerPacketPaise" to maxOf(0L, defaultRawMaterialCostPerPacketPaise),
                         "packagingCostPerPacketPaise" to maxOf(0L, packagingCostPerPacketPaise),
+                        "defaultLabourCostPerPacketPaise" to maxOf(0L, defaultLabourCostPerPacketPaise),
                         "defaultSellingRatePaise" to maxOf(0L, defaultSellingRatePaise),
                         "openingPackets" to maxOf(0L, openingPackets),
                         "openingCostPerPacketPaise" to maxOf(0L, openingCostPerPacketPaise),
@@ -760,7 +770,9 @@ class BusinessRepository(
                         "category" to category.trim().ifBlank { "Mungfali" }.take(80),
                         "packetWeightGrams" to packetWeightGrams,
                         "packagingType" to packagingType.trim().ifBlank { "Pouch" }.take(80),
+                        "defaultRawMaterialCostPerPacketPaise" to maxOf(0L, defaultRawMaterialCostPerPacketPaise),
                         "packagingCostPerPacketPaise" to maxOf(0L, packagingCostPerPacketPaise),
+                        "defaultLabourCostPerPacketPaise" to maxOf(0L, defaultLabourCostPerPacketPaise),
                         "defaultSellingRatePaise" to maxOf(0L, defaultSellingRatePaise),
                         "openingPackets" to maxOf(0L, openingPackets),
                         "openingCostPerPacketPaise" to maxOf(0L, openingCostPerPacketPaise),

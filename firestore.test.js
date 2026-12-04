@@ -495,5 +495,337 @@ describe("Mungfali Khata Firestore Security Rules", () => {
       })
     );
   });
+
+  it("allows owner and member to save/update own dashboardPreferences, blocks cross-user and cross-business access", async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore(DATABASE_ID);
+      await db.collection("businesses").doc("biz_a").set(
+        makeBusinessDoc("owner_a", ["owner_a", "op_a"], ["owner_a"])
+      );
+      await db.collection("businesses").doc("biz_b").set(
+        makeBusinessDoc("owner_b", ["owner_b"], ["owner_b"])
+      );
+    });
+
+    const ownerADb = testEnv.authenticatedContext("owner_a").firestore(DATABASE_ID);
+    const opADb = testEnv.authenticatedContext("op_a").firestore(DATABASE_ID);
+    const ownerBDb = testEnv.authenticatedContext("owner_b").firestore(DATABASE_ID);
+
+    // Owner A creates and updates own dashboardPreferences
+    const prefRefA = ownerADb.collection("businesses").doc("biz_a").collection("dashboardPreferences").doc("owner_a");
+    await assertSucceeds(
+      prefRefA.set({
+        businessId: "biz_a",
+        uid: "owner_a",
+        panelOrder: ["CASH_BANK", "STOCK", "PROFIT"],
+        hiddenPanels: ["PROFIT"],
+        updatedAt: nowTs(),
+      })
+    );
+    await assertSucceeds(
+      prefRefA.update({
+        panelOrder: ["STOCK", "CASH_BANK", "PROFIT"],
+        hiddenPanels: [],
+        updatedAt: nowTs(),
+      })
+    );
+
+    // Authorized member (op_a) can save own dashboardPreferences
+    await assertSucceeds(
+      opADb.collection("businesses").doc("biz_a").collection("dashboardPreferences").doc("op_a").set({
+        businessId: "biz_a",
+        uid: "op_a",
+        panelOrder: ["CASH_BANK", "STOCK"],
+        hiddenPanels: [],
+        updatedAt: nowTs(),
+      })
+    );
+
+    // Member cannot overwrite another user's preferences
+    await assertFails(
+      opADb.collection("businesses").doc("biz_a").collection("dashboardPreferences").doc("owner_a").set({
+        businessId: "biz_a",
+        uid: "owner_a",
+        panelOrder: ["STOCK"],
+        hiddenPanels: [],
+        updatedAt: nowTs(),
+      })
+    );
+
+    // User from Business B denied access to Business A
+    await assertFails(
+      ownerBDb.collection("businesses").doc("biz_a").collection("dashboardPreferences").doc("owner_b").set({
+        businessId: "biz_a",
+        uid: "owner_b",
+        panelOrder: ["STOCK"],
+        hiddenPanels: [],
+        updatedAt: nowTs(),
+      })
+    );
+    await assertFails(
+      ownerBDb.collection("businesses").doc("biz_a").collection("purchases").doc("pur_x").get()
+    );
+  });
+
+  it("allows owner to create, edit (with correctionVersion), reverse, and restore all transaction types; rejects invalid versions & audit tampering", async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore(DATABASE_ID);
+      await db.collection("businesses").doc("biz_1").set(
+        makeBusinessDoc("owner_1", ["owner_1", "op_2"], ["owner_1"])
+      );
+    });
+
+    const ownerDb = testEnv.authenticatedContext("owner_1").firestore(DATABASE_ID);
+    const opDb = testEnv.authenticatedContext("op_2").firestore(DATABASE_ID);
+    const bizRef = ownerDb.collection("businesses").doc("biz_1");
+    const baseAudit = {
+      businessId: "biz_1",
+      memberUids: ["owner_1", "op_2"],
+      createdByUid: "owner_1",
+      createdByMemberId: "mem_owner",
+      createdByMemberName: "Ramesh Ji",
+      deviceId: "dev_1",
+      createdAt: nowTs(),
+      updatedAt: nowTs(),
+    };
+
+    // Product with 3 default costs
+    await assertSucceeds(
+      bizRef.collection("products").doc("prd_1").set({
+        ...baseAudit,
+        name: "Mungfali 500g",
+        category: "Mungfali",
+        packetWeightGrams: 500,
+        packagingType: "Pouch",
+        defaultRawMaterialCostPerPacketPaise: 4500,
+        packagingCostPerPacketPaise: 250,
+        defaultLabourCostPerPacketPaise: 150,
+        defaultSellingRatePaise: 7000,
+        openingPackets: 0,
+        openingCostPerPacketPaise: 0,
+        active: true,
+      })
+    );
+
+    // Purchase create -> edit (v1) -> reverse -> restore (v2)
+    const purRef = bizRef.collection("purchases").doc("pur_edit_1");
+    await assertSucceeds(purRef.set(makePurchaseDoc("biz_1", "owner_1", ["owner_1", "op_2"])));
+    await assertSucceeds(
+      purRef.update({
+        ratePerKgPaise: 9500,
+        finalAmountPaise: 4750000,
+        correctionVersion: 1,
+        updatedByMemberId: "mem_owner",
+        updatedByMemberName: "Ramesh Ji",
+        updatedAt: nowTs(),
+      })
+    );
+    // Invalid correction version (jumping from 1 to 3) rejected
+    await assertFails(
+      purRef.update({
+        ratePerKgPaise: 9600,
+        correctionVersion: 3,
+        updatedByMemberId: "mem_owner",
+        updatedByMemberName: "Ramesh Ji",
+        updatedAt: nowTs(),
+      })
+    );
+    // Non-admin operator cannot edit posted purchase
+    await assertFails(
+      opDb.collection("businesses").doc("biz_1").collection("purchases").doc("pur_edit_1").update({
+        ratePerKgPaise: 9700,
+        correctionVersion: 2,
+        updatedByMemberId: "mem_op",
+        updatedByMemberName: "Staff",
+        updatedAt: nowTs(),
+      })
+    );
+    await assertSucceeds(
+      purRef.update({
+        status: "REVERSED",
+        reversalReason: "Test reverse",
+        updatedByMemberId: "mem_owner",
+        updatedByMemberName: "Ramesh Ji",
+        updatedAt: nowTs(),
+      })
+    );
+    await assertSucceeds(
+      purRef.update({
+        status: "POSTED",
+        reversalReason: "",
+        correctionVersion: 2,
+        updatedByMemberId: "mem_owner",
+        updatedByMemberName: "Ramesh Ji",
+        updatedAt: nowTs(),
+      })
+    );
+
+    // Payment create -> edit -> reverse -> restore
+    const payRef = bizRef.collection("payments").doc("pay_1");
+    await assertSucceeds(
+      payRef.set({
+        ...baseAudit,
+        direction: "SUPPLIER_PAYMENT",
+        partyId: "sup_1",
+        partyName: "Kisan Traders",
+        dateMillis: Date.now(),
+        amountPaise: 100000,
+        mode: "CASH",
+        account: "CASH",
+        referenceNumber: "",
+        linkedInvoiceId: "",
+        allocatedAmountPaise: 0,
+        notes: "",
+        status: "POSTED",
+        reversalReason: "",
+        updatedByMemberId: "mem_owner",
+        updatedByMemberName: "Ramesh Ji",
+      })
+    );
+    await assertSucceeds(
+      payRef.update({
+        amountPaise: 150000,
+        correctionVersion: 1,
+        updatedByMemberId: "mem_owner",
+        updatedByMemberName: "Ramesh Ji",
+        updatedAt: nowTs(),
+      })
+    );
+    await assertSucceeds(
+      payRef.update({
+        status: "REVERSED",
+        reversalReason: "Wrong amt",
+        updatedByMemberId: "mem_owner",
+        updatedByMemberName: "Ramesh Ji",
+        updatedAt: nowTs(),
+      })
+    );
+    await assertSucceeds(
+      payRef.update({
+        status: "POSTED",
+        reversalReason: "",
+        correctionVersion: 2,
+        updatedByMemberId: "mem_owner",
+        updatedByMemberName: "Ramesh Ji",
+        updatedAt: nowTs(),
+      })
+    );
+
+    // Return create & edit
+    const retRef = bizRef.collection("returns").doc("rtn_1");
+    await assertSucceeds(
+      retRef.set({
+        ...baseAudit,
+        returnType: "SALE_RETURN",
+        partyId: "ret_1",
+        partyName: "Gupta Kirana",
+        linkedRecordId: "",
+        productId: "prd_1",
+        productName: "Mungfali 500g",
+        dateMillis: Date.now(),
+        quantityGrams: 5000,
+        packets: 10,
+        amountPaise: 70000,
+        reason: "Damaged pouch",
+        status: "POSTED",
+        reversalReason: "",
+      })
+    );
+    await assertSucceeds(
+      retRef.update({
+        packets: 12,
+        quantityGrams: 6000,
+        amountPaise: 84000,
+        correctionVersion: 1,
+        updatedByMemberId: "mem_owner",
+        updatedByMemberName: "Ramesh Ji",
+        updatedAt: nowTs(),
+      })
+    );
+
+    // Stock adjustment create & edit
+    const adjRef = bizRef.collection("inventoryMovements").doc("adj_1");
+    await assertSucceeds(
+      adjRef.set({
+        ...baseAudit,
+        dateMillis: Date.now(),
+        stockType: "RAW",
+        movementType: "STOCK_ADJUSTMENT",
+        productId: "",
+        productName: "Raw Mungfali",
+        quantityGramsDelta: -2000,
+        packetsDelta: 0,
+        costPaise: 0,
+        linkedRecordId: "",
+        reason: "Moisture loss",
+        status: "POSTED",
+      })
+    );
+    await assertSucceeds(
+      adjRef.update({
+        quantityGramsDelta: -2500,
+        reason: "Updated moisture loss",
+        correctionVersion: 1,
+        updatedAt: nowTs(),
+      })
+    );
+
+    // CashFlow create & edit
+    const cfRef = bizRef.collection("cashFlows").doc("cf_1");
+    await assertSucceeds(
+      cfRef.set({
+        ...baseAudit,
+        flowType: "CAPITAL_IN",
+        account: "CASH",
+        dateMillis: Date.now(),
+        amountPaise: 500000,
+        notes: "Initial cash",
+        status: "POSTED",
+      })
+    );
+    await assertSucceeds(
+      cfRef.update({
+        amountPaise: 600000,
+        correctionVersion: 1,
+        updatedAt: nowTs(),
+      })
+    );
+
+    // Immutable transactionCorrections & auditLogs cannot be modified or deleted
+    const corRef = bizRef.collection("transactionCorrections").doc("cor_1");
+    await assertSucceeds(
+      corRef.set({
+        ...baseAudit,
+        entityType: "purchases",
+        entityId: "pur_edit_1",
+        expectedVersion: 0,
+        appliedVersion: 1,
+        requestHash: "hash_1",
+        relatedTransactionIds: ["pur_edit_1"],
+        originalSnapshot: { ratePerKgPaise: "9000" },
+        correctedSnapshot: { ratePerKgPaise: "9500" },
+        reason: "Rate corrected",
+      })
+    );
+    await assertFails(corRef.update({ reason: "Tampered", updatedAt: nowTs() }));
+    await assertFails(corRef.delete());
+
+    const logRef = bizRef.collection("auditLogs").doc("log_1");
+    await assertSucceeds(
+      logRef.set({
+        ...baseAudit,
+        action: "CORRECT_ENTRY",
+        entityType: "purchases",
+        entityId: "pur_edit_1",
+        summary: "Corrected purchase",
+        reason: "Rate corrected",
+        originalSnapshot: {},
+        correctedSnapshot: {},
+        relatedTransactionIds: ["pur_edit_1"],
+      })
+    );
+    await assertFails(logRef.update({ summary: "Tampered", updatedAt: nowTs() }));
+    await assertFails(logRef.delete());
+  });
 });
 

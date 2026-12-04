@@ -819,6 +819,7 @@ class TransactionRepository(
                     "packetsProduced" to v.packetsProduced,
                     "defectivePackets" to v.defectivePackets,
                     "expectedRawGrams" to v.expectedRawGrams,
+                    "rawMaterialCostPerPacketPaise" to v.rawMaterialCostPerPacketPaise,
                     "packagingCostPaise" to v.packagingCostPaise,
                     "packagingCostPerPacketPaise" to v.packagingCostPerPacketPaise,
                     "labourCostPerPacketPaise" to v.labourCostPerPacketPaise,
@@ -853,6 +854,7 @@ class TransactionRepository(
             data["spillageLossGrams"] = calc.spillageLossGrams
             data["otherLossGrams"] = calc.otherLossGrams
             data["defectivePacketsTotal"] = calc.defectivePacketsTotal
+            data["rawCostOverridden"] = calc.rawCostOverridden
             data["varianceGrams"] = calc.varianceGrams
             data["varianceReason"] = varianceReason.trim().take(300)
             data["editedFromBatchId"] = editedFromBatchId.take(128)
@@ -1864,7 +1866,7 @@ class TransactionRepository(
                 log["correctedSnapshot"] = after
                 log["relatedTransactionIds"] = relatedIds
                 tx.set(bizRef.collection("auditLogs").document(logId), log)
-                tx.set(bizRef.collection("syncQueue").document("${collectionName}_${docId}_delete".take(120)), mapOf(
+                tx.set(bizRef.collection("syncQueue").document("${collectionName}_${docId}_delete_${Formatters.generateId("s")}".take(120)), mapOf(
                     "businessId" to business.id, "memberUids" to business.memberUids, "tabName" to "Activity Log",
                     "entityType" to collectionName, "entityId" to docId, "syncStatus" to SyncStatus.PENDING.name,
                     "retryCount" to 0L, "lastError" to "", "lastSyncedAtMillis" to 0L,
@@ -1968,9 +1970,11 @@ class TransactionRepository(
                         val update = if (ref.path.contains("/inventoryMovements/")) {
                             mapOf("status" to EntryStatus.POSTED.name, "updatedAt" to FieldValue.serverTimestamp())
                         } else {
+                            val linkedVersion = (snap.getLong("correctionVersion") ?: 0L) + 1L
                             mapOf(
                                 "status" to EntryStatus.POSTED.name,
                                 "reversalReason" to "",
+                                "correctionVersion" to linkedVersion,
                                 "updatedByMemberId" to operator.id,
                                 "updatedByMemberName" to operator.name,
                                 "updatedAt" to FieldValue.serverTimestamp()

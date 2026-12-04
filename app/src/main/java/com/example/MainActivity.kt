@@ -586,8 +586,20 @@ private fun AuthenticatedWorkspace(
                             products = workspace.products,
                             movements = workspace.movements,
                             canWrite = canWrite,
-                            onSaveProduct = { exId, name, cat, grams, pkgType, pkgCost, sellRate, openPkts, openCost ->
-                                viewModel.saveProduct(exId, name, cat, grams, pkgType, pkgCost, sellRate, openPkts, openCost)
+                            onSaveProduct = { exId, name, cat, grams, pkgType, pkgCost, sellRate, openPkts, openCost, rawCost, labourCost ->
+                                viewModel.saveProduct(
+                                    existingId = exId,
+                                    name = name,
+                                    category = cat,
+                                    packetWeightGrams = grams,
+                                    packagingType = pkgType,
+                                    packagingCostPerPacketPaise = pkgCost,
+                                    defaultSellingRatePaise = sellRate,
+                                    openingPackets = openPkts,
+                                    openingCostPerPacketPaise = openCost,
+                                    defaultRawMaterialCostPerPacketPaise = rawCost,
+                                    defaultLabourCostPerPacketPaise = labourCost
+                                )
                             },
                             onSaveAdjustment = { stockType, prod, gDelta, pDelta, cost, reason ->
                                 viewModel.saveStockAdjustment(stockType, prod, gDelta, pDelta, cost, reason) {}

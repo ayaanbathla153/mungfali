@@ -46,17 +46,19 @@ service cloud.firestore {
     }
 
     function isBusinessMember(businessId) {
+      let bizPath = /databases/$(database)/documents/businesses/$(businessId);
       return isSignedIn() &&
-        exists(/databases/$(database)/documents/businesses/$(businessId)) &&
-        request.auth.uid in get(/databases/$(database)/documents/businesses/$(businessId)).data.memberUids;
+        exists(bizPath) &&
+        request.auth.uid in get(bizPath).data.memberUids;
     }
 
     function isBusinessAdmin(businessId) {
+      let bizPath = /databases/$(database)/documents/businesses/$(businessId);
       return isSignedIn() &&
-        exists(/databases/$(database)/documents/businesses/$(businessId)) && (
-          request.auth.uid == get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid ||
-          ('adminUids' in get(/databases/$(database)/documents/businesses/$(businessId)).data &&
-           request.auth.uid in get(/databases/$(database)/documents/businesses/$(businessId)).data.adminUids)
+        exists(bizPath) && (
+          request.auth.uid == get(bizPath).data.ownerUid ||
+          ('adminUids' in get(bizPath).data &&
+           request.auth.uid in get(bizPath).data.adminUids)
         );
     }
 
@@ -842,21 +844,23 @@ service cloud.firestore {
           incoming().businessId == existing().businessId &&
           incoming().createdByUid == existing().createdByUid &&
           incoming().createdAt == existing().createdAt && (
-            (isBusinessAdmin(businessId) && isMemberSyncUpdate()) ||
             (isBusinessMember(businessId) && existing().status == 'POSTED' && incoming().status == 'POSTED' &&
               incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'paidAmountPaise', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
-            (isBusinessAdmin(businessId) && existing().status == 'POSTED' && incoming().status == 'POSTED' &&
-              hasValidEffectLineage() &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'paidAmountPaise', 'rootTransactionId', 'sourceEffectId', 'correctionId', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
-            (isBusinessAdmin(businessId) && existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
-              isNonEmptyString(incoming().reversalReason, 300) &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
-            (isBusinessAdmin(businessId) && existing().status == 'REVERSED' && incoming().status == 'POSTED' &&
-              isCorrectionVersionIncrement() &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
-            (isBusinessAdmin(businessId) && existing().status == 'POSTED' && incoming().status == 'POSTED' &&
-              isCorrectionVersionIncrement() &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['dateMillis', 'category', 'costBucket', 'amountPaise', 'mode', 'description', 'partyId', 'partyName', 'includedInBatchCost', 'paymentStatus', 'paidAmountPaise', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
+            (isBusinessAdmin(businessId) && (
+              isMemberSyncUpdate() ||
+              (existing().status == 'POSTED' && incoming().status == 'POSTED' &&
+                hasValidEffectLineage() &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'paidAmountPaise', 'rootTransactionId', 'sourceEffectId', 'correctionId', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+              (existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
+                isNonEmptyString(incoming().reversalReason, 300) &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+              (existing().status == 'REVERSED' && incoming().status == 'POSTED' &&
+                isCorrectionVersionIncrement() &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+              (existing().status == 'POSTED' && incoming().status == 'POSTED' &&
+                isCorrectionVersionIncrement() &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['dateMillis', 'category', 'costBucket', 'amountPaise', 'mode', 'description', 'partyId', 'partyName', 'includedInBatchCost', 'paymentStatus', 'paidAmountPaise', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
+            ))
           );
 
         allow delete: if false;

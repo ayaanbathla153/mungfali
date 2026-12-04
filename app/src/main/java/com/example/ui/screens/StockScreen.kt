@@ -43,7 +43,9 @@ fun StockScreen(
         packagingCostPerPacketPaise: Long,
         defaultSellingRatePaise: Long,
         openingPackets: Long,
-        openingCostPerPacketPaise: Long
+        openingCostPerPacketPaise: Long,
+        defaultRawMaterialCostPerPacketPaise: Long,
+        defaultLabourCostPerPacketPaise: Long
     ) -> Unit,
     onSaveAdjustment: (
         stockType: StockType,
@@ -178,6 +180,13 @@ fun StockScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    if (prod.defaultRawMaterialCostPerPacketPaise > 0L || prod.packagingCostPerPacketPaise > 0L || prod.defaultLabourCostPerPacketPaise > 0L) {
+                                        Text(
+                                            "Defaults/pkt: Raw ${Formatters.formatRupees(prod.defaultRawMaterialCostPerPacketPaise, true)} • Pkg ${Formatters.formatRupees(prod.packagingCostPerPacketPaise, true)} • Labour ${Formatters.formatRupees(prod.defaultLabourCostPerPacketPaise, true)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                                 if (canWrite) {
                                     IconButton(onClick = { editingProduct = prod }) {
@@ -239,11 +248,11 @@ fun StockScreen(
         ProductEditorDialog(
             existing = editingProduct,
             onDismiss = { showAddProduct = false; editingProduct = null },
-            onSave = { name, cat, grams, pkgType, pkgCost, sellRate, openPkts, openCost ->
+            onSave = { name, cat, grams, pkgType, rawCost, pkgCost, labourCost, sellRate, openPkts, openCost ->
                 val exId = editingProduct?.id
                 showAddProduct = false
                 editingProduct = null
-                onSaveProduct(exId, name, cat, grams, pkgType, pkgCost, sellRate, openPkts, openCost)
+                onSaveProduct(exId, name, cat, grams, pkgType, pkgCost, sellRate, openPkts, openCost, rawCost, labourCost)
             }
         )
     }
@@ -264,12 +273,14 @@ fun StockScreen(
 private fun ProductEditorDialog(
     existing: ProductRecord?,
     onDismiss: () -> Unit,
-    onSave: (String, String, Long, String, Long, Long, Long, Long) -> Unit
+    onSave: (String, String, Long, String, Long, Long, Long, Long, Long, Long) -> Unit
 ) {
     var name by remember { mutableStateOf(existing?.name ?: "") }
     var weightGramsText by remember { mutableStateOf(existing?.packetWeightGrams?.toString() ?: "500") }
     var packagingType by remember { mutableStateOf(existing?.packagingType ?: "Pouch") }
+    var rawCostText by remember { mutableStateOf(existing?.defaultRawMaterialCostPerPacketPaise?.takeIf { it > 0 }?.let { Formatters.paiseToInputString(it) } ?: "") }
     var pkgCostText by remember { mutableStateOf(existing?.packagingCostPerPacketPaise?.takeIf { it > 0 }?.let { Formatters.paiseToInputString(it) } ?: "") }
+    var labourCostText by remember { mutableStateOf(existing?.defaultLabourCostPerPacketPaise?.takeIf { it > 0 }?.let { Formatters.paiseToInputString(it) } ?: "") }
     var sellRateText by remember { mutableStateOf(existing?.defaultSellingRatePaise?.takeIf { it > 0 }?.let { Formatters.paiseToInputString(it) } ?: "") }
     var openPktsText by remember { mutableStateOf(existing?.openingPackets?.takeIf { it > 0 }?.toString() ?: "") }
     var openCostText by remember { mutableStateOf(existing?.openingCostPerPacketPaise?.takeIf { it > 0 }?.let { Formatters.paiseToInputString(it) } ?: "") }
@@ -280,10 +291,17 @@ private fun ProductEditorDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Product Name * (e.g. Mungfali 1kg)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                NumericTextField(value = weightGramsText, onValueChange = { weightGramsText = it }, label = "Packet Weight (grams) *", allowDecimal = false, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = packagingType, onValueChange = { packagingType = it }, label = { Text("Packaging Type (Pouch/Bag)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumericTextField(value = weightGramsText, onValueChange = { weightGramsText = it }, label = "Weight (g) *", allowDecimal = false, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = packagingType, onValueChange = { packagingType = it }, label = { Text("Packaging") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+                Text("Default Costs per Packet (prefilled in Packing)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumericTextField(value = rawCostText, onValueChange = { rawCostText = it }, label = "Raw Mat/pkt", prefixText = "₹", modifier = Modifier.weight(1f))
                     NumericTextField(value = pkgCostText, onValueChange = { pkgCostText = it }, label = "Pkg Cost/pkt", prefixText = "₹", modifier = Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumericTextField(value = labourCostText, onValueChange = { labourCostText = it }, label = "Labour/pkt", prefixText = "₹", modifier = Modifier.weight(1f))
                     NumericTextField(value = sellRateText, onValueChange = { sellRateText = it }, label = "Sell Rate/pkt", prefixText = "₹", modifier = Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -301,7 +319,9 @@ private fun ProductEditorDialog(
                         "Mungfali",
                         grams,
                         packagingType.trim().ifBlank { "Pouch" },
+                        Formatters.parseRupeesToPaise(rawCostText) ?: 0L,
                         Formatters.parseRupeesToPaise(pkgCostText) ?: 0L,
+                        Formatters.parseRupeesToPaise(labourCostText) ?: 0L,
                         Formatters.parseRupeesToPaise(sellRateText) ?: 0L,
                         openPktsText.toLongOrNull() ?: 0L,
                         Formatters.parseRupeesToPaise(openCostText) ?: 0L

@@ -236,7 +236,8 @@ object AccountingEngine {
         actualFinishedGramsOverride: Long? = null,
         labourCostPaise: Long,
         otherPackingCostPaise: Long,
-        selectedLotPurchaseId: String? = null
+        selectedLotPurchaseId: String? = null,
+        useBatchRawCostOverride: Boolean = false
     ): PackingCalcResult {
         val validInputs = variantInputs.filter { it.packetsProduced > 0L || it.defectivePackets > 0L }
         val safeGrossIssued = maxOf(0L, grossIssuedRawGrams)
@@ -264,12 +265,22 @@ object AccountingEngine {
             movements = movements
         )
         val method = CostingMethod.fromRaw(business.costingMethod)
-        val rawMaterialCostPaise = InventoryCostingEngine.consumeRawCost(
+        val fifoRawMaterialCostPaise = InventoryCostingEngine.consumeRawCost(
             layers = rawLayers,
             consumeGrams = netRawConsumed,
             method = method,
             preferredLotId = selectedLotPurchaseId
         )
+
+        val variantRawRates = validInputs.map { inp ->
+            maxOf(0L, inp.rawMaterialCostPerPacketPaise ?: inp.product.defaultRawMaterialCostPerPacketPaise)
+        }
+        val variantRawCosts = validInputs.mapIndexed { idx, inp ->
+            maxOf(0L, inp.packetsProduced) * variantRawRates[idx]
+        }
+        val overrideRawTotal = variantRawCosts.sum()
+        val effectiveRawOverride = useBatchRawCostOverride || (fifoRawMaterialCostPaise <= 0L && overrideRawTotal > 0L)
+        val rawMaterialCostPaise = if (effectiveRawOverride) overrideRawTotal else fifoRawMaterialCostPaise
 
         val safeLabour = maxOf(0L, labourCostPaise)
         val safeOtherPack = maxOf(0L, otherPackingCostPaise)
@@ -299,7 +310,9 @@ object AccountingEngine {
             val pkgCost = variantPackagingCosts[idx]
             val vLabourCost = if (safeLabour > 0L) 0L else variantLabourCosts[idx]
             val isLast = idx == validInputs.lastIndex
-            val allocRaw = if (totalVariantGoodWeight <= 0L) {
+            val allocRaw = if (effectiveRawOverride) {
+                variantRawCosts[idx]
+            } else if (totalVariantGoodWeight <= 0L) {
                 0L
             } else if (isLast) {
                 remainingRawCost
@@ -309,7 +322,12 @@ object AccountingEngine {
                 remainingRawCost -= share
                 share
             }
-            val allocShared = if (totalVariantGoodWeight <= 0L) {
+            val allocShared = if (effectiveRawOverride) {
+                val nonRawShared = totalSharedPool - rawMaterialCostPaise
+                val shareNonRaw = if (totalVariantGoodWeight <= 0L) 0L else BigDecimal(nonRawShared).multiply(BigDecimal(wt))
+                    .divide(BigDecimal(totalVariantGoodWeight), 0, RoundingMode.HALF_UP).longValueExact()
+                allocRaw + shareNonRaw
+            } else if (totalVariantGoodWeight <= 0L) {
                 0L
             } else if (isLast) {
                 remainingSharedCost
@@ -330,6 +348,11 @@ object AccountingEngine {
                 packetsProduced = inp.packetsProduced,
                 defectivePackets = 0L,
                 expectedRawGrams = wt,
+                rawMaterialCostPerPacketPaise = if (effectiveRawOverride) {
+                    variantRawRates[idx]
+                } else if (inp.packetsProduced > 0L) {
+                    BigDecimal(allocRaw).divide(BigDecimal(inp.packetsProduced), 0, RoundingMode.HALF_UP).longValueExact()
+                } else 0L,
                 packagingCostPaise = pkgCost,
                 packagingCostPerPacketPaise = variantPkgRates[idx],
                 labourCostPerPacketPaise = if (safeLabour > 0L) 0L else variantLabourRates[idx],
@@ -376,6 +399,7 @@ object AccountingEngine {
             totalBatchCostPaise = totalBatchCost,
             costPerPacketPaise = avgCostPerPacket,
             variants = variantLines,
+            rawCostOverridden = useBatchRawCostOverride,
             wastageWarning = warning,
             requiresVarianceReason = requiresReason
         )

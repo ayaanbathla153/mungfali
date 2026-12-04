@@ -698,6 +698,7 @@ object TransactionCorrectionAdapters {
                 "packetsProduced" to v.packetsProduced,
                 "defectivePackets" to 0L,
                 "expectedRawGrams" to v.expectedRawGrams,
+                "rawMaterialCostPerPacketPaise" to v.rawMaterialCostPerPacketPaise,
                 "packagingCostPaise" to v.packagingCostPaise,
                 "packagingCostPerPacketPaise" to v.packagingCostPerPacketPaise,
                 "labourCostPerPacketPaise" to v.labourCostPerPacketPaise,
@@ -731,6 +732,7 @@ object TransactionCorrectionAdapters {
             "spillageLossGrams" to calc.spillageLossGrams,
             "otherLossGrams" to calc.otherLossGrams,
             "defectivePacketsTotal" to 0L,
+            "rawCostOverridden" to calc.rawCostOverridden,
             "varianceGrams" to calc.varianceGrams,
             "varianceReason" to varianceReason.trim().take(300),
             "notes" to notes.trim().take(500)

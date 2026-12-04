@@ -400,8 +400,10 @@ private data class DraftPackingVariant(
     val uid: Int,
     val productId: String,
     val packetsText: String,
+    val rawPerPacketText: String,
     val pkgPerPacketText: String,
-    val labourPerPacketText: String
+    val labourPerPacketText: String,
+    val rawOverridden: Boolean = false
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -441,6 +443,11 @@ fun PackingFormScreen(
         if (existing.isNotEmpty()) {
             existing.mapIndexed { idx, v ->
                 val prod = activeProducts.firstOrNull { it.id == v.productId }
+                val rawPerPkt = when {
+                    v.rawMaterialCostPerPacketPaise > 0L -> v.rawMaterialCostPerPacketPaise
+                    v.packetsProduced > 0L && v.allocatedRawCostPaise > 0L -> v.allocatedRawCostPaise / v.packetsProduced
+                    else -> prod?.defaultRawMaterialCostPerPacketPaise ?: 0L
+                }
                 val pkgPerPkt = when {
                     v.packagingCostPerPacketPaise > 0L -> v.packagingCostPerPacketPaise
                     v.packetsProduced > 0L && v.packagingCostPaise > 0L -> v.packagingCostPaise / v.packetsProduced
@@ -449,20 +456,24 @@ fun PackingFormScreen(
                 val labPerPkt = when {
                     v.labourCostPerPacketPaise > 0L -> v.labourCostPerPacketPaise
                     v.packetsProduced > 0L && v.labourCostPaise > 0L -> v.labourCostPaise / v.packetsProduced
-                    else -> 0L
+                    else -> prod?.defaultLabourCostPerPacketPaise ?: 0L
                 }
                 DraftPackingVariant(
                     uid = idx + 1,
                     productId = v.productId,
                     packetsText = v.packetsProduced.toString(),
+                    rawPerPacketText = if (rawPerPkt > 0L) Formatters.paiseToInputString(rawPerPkt) else "",
                     pkgPerPacketText = if (pkgPerPkt > 0L) Formatters.paiseToInputString(pkgPerPkt) else "",
-                    labourPerPacketText = if (labPerPkt > 0L) Formatters.paiseToInputString(labPerPkt) else ""
+                    labourPerPacketText = if (labPerPkt > 0L) Formatters.paiseToInputString(labPerPkt) else "",
+                    rawOverridden = editingBatch?.rawCostOverridden == true
                 )
             }
         } else {
             val firstProd = activeProducts.firstOrNull()
+            val defRaw = firstProd?.defaultRawMaterialCostPerPacketPaise?.takeIf { it > 0L }?.let { Formatters.paiseToInputString(it) } ?: ""
             val defPkg = firstProd?.packagingCostPerPacketPaise?.takeIf { it > 0L }?.let { Formatters.paiseToInputString(it) } ?: ""
-            listOf(DraftPackingVariant(1, firstProd?.id ?: "", "", defPkg, ""))
+            val defLab = firstProd?.defaultLabourCostPerPacketPaise?.takeIf { it > 0L }?.let { Formatters.paiseToInputString(it) } ?: ""
+            listOf(DraftPackingVariant(1, firstProd?.id ?: "", "", defRaw, defPkg, defLab, rawOverridden = false))
         }
     }
 
@@ -489,12 +500,14 @@ fun PackingFormScreen(
         variantRows.mapNotNull { row ->
             val prod = activeProducts.firstOrNull { it.id == row.productId } ?: return@mapNotNull null
             val pkts = row.packetsText.toLongOrNull() ?: 0L
+            val rawPerPkt = Formatters.parseRupeesToPaise(row.rawPerPacketText) ?: prod.defaultRawMaterialCostPerPacketPaise
             val pkgPerPkt = Formatters.parseRupeesToPaise(row.pkgPerPacketText) ?: prod.packagingCostPerPacketPaise
-            val labPerPkt = Formatters.parseRupeesToPaise(row.labourPerPacketText) ?: 0L
+            val labPerPkt = Formatters.parseRupeesToPaise(row.labourPerPacketText) ?: prod.defaultLabourCostPerPacketPaise
             if (pkts <= 0L) null else PackingVariantInput(
                 product = prod,
                 packetsProduced = pkts,
                 defectivePackets = 0L,
+                rawMaterialCostPerPacketPaise = rawPerPkt,
                 packagingCostOverridePaise = null,
                 packagingCostPerPacketPaise = pkgPerPkt,
                 labourCostPerPacketPaise = labPerPkt
@@ -541,7 +554,8 @@ fun PackingFormScreen(
                 otherLossGrams = otherLossGrams,
                 variantInputs = variantInputs,
                 labourCostPaise = 0L,
-                otherPackingCostPaise = otherCostPaise
+                otherPackingCostPaise = otherCostPaise,
+                useBatchRawCostOverride = variantRows.any { it.rawOverridden }
             )
         } else null
     }
@@ -609,9 +623,17 @@ fun PackingFormScreen(
                             products = activeProducts,
                             selectedId = row.productId,
                             onSelect = { chosen ->
+                                val defRaw = chosen.defaultRawMaterialCostPerPacketPaise.takeIf { it > 0L }?.let { Formatters.paiseToInputString(it) } ?: ""
                                 val defPkg = chosen.packagingCostPerPacketPaise.takeIf { it > 0L }?.let { Formatters.paiseToInputString(it) } ?: ""
+                                val defLab = chosen.defaultLabourCostPerPacketPaise.takeIf { it > 0L }?.let { Formatters.paiseToInputString(it) } ?: ""
                                 variantRows = variantRows.map {
-                                    if (it.uid == row.uid) it.copy(productId = chosen.id, pkgPerPacketText = defPkg) else it
+                                    if (it.uid == row.uid) it.copy(
+                                        productId = chosen.id,
+                                        rawPerPacketText = defRaw,
+                                        pkgPerPacketText = defPkg,
+                                        labourPerPacketText = defLab,
+                                        rawOverridden = false
+                                    ) else it
                                 }
                             }
                         )
@@ -628,6 +650,13 @@ fun PackingFormScreen(
                         Spacer(Modifier.height(6.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             NumericTextField(
+                                value = row.rawPerPacketText,
+                                onValueChange = { v -> variantRows = variantRows.map { if (it.uid == row.uid) it.copy(rawPerPacketText = v, rawOverridden = true) else it } },
+                                label = "Raw Mat / pkt (₹)",
+                                prefixText = "₹",
+                                modifier = Modifier.weight(1f)
+                            )
+                            NumericTextField(
                                 value = row.pkgPerPacketText,
                                 onValueChange = { v -> variantRows = variantRows.map { if (it.uid == row.uid) it.copy(pkgPerPacketText = v) else it } },
                                 label = "Pkg / pkt (₹)",
@@ -642,6 +671,16 @@ fun PackingFormScreen(
                                 modifier = Modifier.weight(1f)
                             )
                         }
+                        val hasOverride = row.rawOverridden ||
+                            ((Formatters.parseRupeesToPaise(row.pkgPerPacketText) ?: 0L) != (prod?.packagingCostPerPacketPaise ?: 0L)) ||
+                            ((Formatters.parseRupeesToPaise(row.labourPerPacketText) ?: 0L) != (prod?.defaultLabourCostPerPacketPaise ?: 0L))
+                        Text(
+                            if (hasOverride) "Batch override active (saved product defaults unchanged)"
+                            else if (row.rawOverridden) "Using batch raw cost override"
+                            else "Prefilled from product defaults • Raw cost uses FIFO when stock exists",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (hasOverride) RoastedAmber else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Spacer(Modifier.height(4.dp))
                         Text(
                             "Expected Raw: ${Formatters.formatWeight(expectedWt)}",
@@ -654,8 +693,10 @@ fun PackingFormScreen(
                 OutlinedButton(
                     onClick = {
                         val nextProd = activeProducts.firstOrNull { p -> variantRows.none { it.productId == p.id } } ?: activeProducts.first()
+                        val defRaw = nextProd.defaultRawMaterialCostPerPacketPaise.takeIf { it > 0L }?.let { Formatters.paiseToInputString(it) } ?: ""
                         val defPkg = nextProd.packagingCostPerPacketPaise.takeIf { it > 0L }?.let { Formatters.paiseToInputString(it) } ?: ""
-                        variantRows = variantRows + DraftPackingVariant(nextUid++, nextProd.id, "", defPkg, "")
+                        val defLab = nextProd.defaultLabourCostPerPacketPaise.takeIf { it > 0L }?.let { Formatters.paiseToInputString(it) } ?: ""
+                        variantRows = variantRows + DraftPackingVariant(nextUid++, nextProd.id, "", defRaw, defPkg, defLab, rawOverridden = false)
                     },
                     modifier = Modifier.fillMaxWidth().testTag("packing_add_variant_button")
                 ) {

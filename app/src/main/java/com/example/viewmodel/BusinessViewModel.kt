@@ -264,9 +264,11 @@ class BusinessViewModel(
         StringsCatalog.forLanguage(lang)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), StringsCatalog.English)
 
-    val dashboardPanels: StateFlow<List<DashboardPanelConfig>> = _selectedBusinessId
+    val dashboardPanels: StateFlow<List<DashboardPanelConfig>> = workspace
+        .map { it.business?.id.orEmpty() }
+        .distinctUntilChanged()
         .flatMapLatest { bizId ->
-            if (bizId.isNullOrBlank()) flowOf(DashboardPreferenceManager.DEFAULT_PANELS)
+            if (bizId.isBlank()) flowOf(DashboardPreferenceManager.DEFAULT_PANELS)
             else businessRepo.observeDashboardPreferences(bizId)
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), DashboardPreferenceManager.DEFAULT_PANELS)
@@ -701,7 +703,9 @@ class BusinessViewModel(
         defaultSellingRatePaise: Long,
         openingPackets: Long,
         openingCostPerPacketPaise: Long,
-        active: Boolean = true
+        active: Boolean = true,
+        defaultRawMaterialCostPerPacketPaise: Long = 0L,
+        defaultLabourCostPerPacketPaise: Long = 0L
     ) {
         val biz = workspace.value.business ?: return
         val op = activeOperator.value ?: return
@@ -710,7 +714,9 @@ class BusinessViewModel(
             businessRepo.saveProduct(
                 biz, existingId, name, category, packetWeightGrams, packagingType,
                 packagingCostPerPacketPaise, defaultSellingRatePaise, openingPackets,
-                openingCostPerPacketPaise, active, op, devId
+                openingCostPerPacketPaise, active, op, devId,
+                defaultRawMaterialCostPerPacketPaise = defaultRawMaterialCostPerPacketPaise,
+                defaultLabourCostPerPacketPaise = defaultLabourCostPerPacketPaise
             )
         }
     }
