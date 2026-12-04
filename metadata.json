@@ -1,0 +1,6 @@
+{
+  "name": "Mungfali Khata",
+  "description": "Simple, accurate accounting, raw/finished stock, packing batches, party ledgers, multi-device sync, and season-end reporting for a mungfali purchasing and supply business.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

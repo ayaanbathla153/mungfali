@@ -1,0 +1,1001 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL PRIMITIVES ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isOptString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isValidUidList(arr, maxSize) {
+      return arr is list && arr.size() >= 1 && arr.size() <= maxSize && arr[0] is string;
+    }
+
+    function isValidStringList(arr, maxSize) {
+      return arr is list && arr.size() <= maxSize && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isBusinessMember(businessId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/businesses/$(businessId)) &&
+        request.auth.uid in get(/databases/$(database)/documents/businesses/$(businessId)).data.memberUids;
+    }
+
+    function isBusinessAdmin(businessId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/businesses/$(businessId)) &&
+        request.auth.uid in get(/databases/$(database)/documents/businesses/$(businessId)).data.adminUids;
+    }
+
+    function hasValidAuditBase(data, businessId) {
+      return data.businessId == businessId &&
+        isValidUidList(data.memberUids, 25) &&
+        isNonEmptyString(data.createdByUid, 128) &&
+        isNonEmptyString(data.createdByMemberId, 128) &&
+        isNonEmptyString(data.createdByMemberName, 80) &&
+        isNonEmptyString(data.deviceId, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isMemberSyncUpdate() {
+      return incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
+        isValidUidList(incoming().memberUids, 25) &&
+        isValidTimestamp(incoming().updatedAt);
+    }
+
+    // --- VALIDATION BLUEPRINTS ---
+
+    function isValidBusiness(data) {
+      return isNonEmptyString(data.name, 120) &&
+        isOptString(data, 'address', 300) &&
+        isOptString(data, 'phone', 30) &&
+        isNonEmptyString(data.ownerUid, 128) &&
+        isValidUidList(data.memberUids, 25) &&
+        isValidUidList(data.adminUids, 10) &&
+        data.ownerUid in data.adminUids &&
+        data.ownerUid in data.memberUids &&
+        data.defaultWeightUnit in ['KG', 'QUINTAL'] &&
+        data.costingMethod in ['FIFO', 'WEIGHTED_AVG'] &&
+        data.gstEnabled is bool &&
+        isOptString(data, 'gstin', 30) &&
+        (!('defaultGstBasisPoints' in data) || (data.defaultGstBasisPoints is int && data.defaultGstBasisPoints >= 0 && data.defaultGstBasisPoints <= 2800)) &&
+        (!('openingRawStockGrams' in data) || (data.openingRawStockGrams is int && data.openingRawStockGrams >= 0)) &&
+        (!('openingRawStockValuePaise' in data) || (data.openingRawStockValuePaise is int && data.openingRawStockValuePaise >= 0)) &&
+        (!('openingCashPaise' in data) || data.openingCashPaise is int) &&
+        (!('openingBankPaise' in data) || data.openingBankPaise is int) &&
+        (!('openingBalancesAsOfMillis' in data) || (data.openingBalancesAsOfMillis is int && data.openingBalancesAsOfMillis >= 0)) &&
+        (!('allowNegativeStockOverride' in data) || data.allowNegativeStockOverride is bool) &&
+        data.language in ['EN', 'HI'] &&
+        (!('expenseCategories' in data) || isValidStringList(data.expenseCategories, 30)) &&
+        isOptString(data, 'sheetsWebhookUrl', 500) &&
+        isOptString(data, 'sheetsSpreadsheetId', 200) &&
+        isOptString(data, 'activeSeasonId', 128) &&
+        (!('overdueDaysThreshold' in data) || (data.overdueDaysThreshold is int && data.overdueDaysThreshold >= 1 && data.overdueDaysThreshold <= 365)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPairingCode(data) {
+      return isNonEmptyString(data.businessId, 128) &&
+        isNonEmptyString(data.businessName, 120) &&
+        isNonEmptyString(data.createdByUid, 128) &&
+        data.status in ['ACTIVE', 'USED', 'REVOKED'] &&
+        data.expiresAtMillis is int && data.expiresAtMillis > 0 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidJoinRequest(data, businessId) {
+      return data.businessId == businessId &&
+        isNonEmptyString(data.requesterUid, 128) &&
+        isOptString(data, 'requesterEmail', 120) &&
+        isNonEmptyString(data.deviceName, 120) &&
+        isNonEmptyString(data.deviceId, 128) &&
+        isNonEmptyString(data.code, 32) &&
+        data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+        isValidUidList(data.memberUids, 25) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMember(data, businessId) {
+      return data.businessId == businessId &&
+        isValidUidList(data.memberUids, 25) &&
+        isNonEmptyString(data.name, 80) &&
+        data.role in ['OWNER', 'OPERATOR', 'VIEWER'] &&
+        isOptString(data, 'pinHash', 128) &&
+        data.active is bool &&
+        isOptString(data, 'linkedUid', 128) &&
+        (!('registeredDevices' in data) || isValidStringList(data.registeredDevices, 25)) &&
+        isNonEmptyString(data.createdByUid, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidDevice(data, businessId) {
+      return data.businessId == businessId &&
+        isValidUidList(data.memberUids, 25) &&
+        isNonEmptyString(data.deviceName, 120) &&
+        isNonEmptyString(data.linkedUid, 128) &&
+        isOptString(data, 'lastMemberId', 128) &&
+        isOptString(data, 'lastMemberName', 80) &&
+        data.active is bool &&
+        isNonEmptyString(data.createdByUid, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidParty(data, businessId) {
+      return hasValidAuditBase(data, businessId) &&
+        isNonEmptyString(data.name, 120) &&
+        isOptString(data, 'phone', 30) &&
+        isOptString(data, 'address', 300) &&
+        isOptString(data, 'location', 120) &&
+        isOptString(data, 'gstin', 30) &&
+        data.openingBalancePaise is int &&
+        isOptString(data, 'notes', 500) &&
+        data.active is bool;
+    }
+
+    function isValidProduct(data, businessId) {
+      return hasValidAuditBase(data, businessId) &&
+        isNonEmptyString(data.name, 120) &&
+        isOptString(data, 'category', 80) &&
+        data.packetWeightGrams is int && data.packetWeightGrams > 0 && data.packetWeightGrams <= 1000000 &&
+        isOptString(data, 'packagingType', 80) &&
+        data.packagingCostPerPacketPaise is int && data.packagingCostPerPacketPaise >= 0 &&
+        data.defaultSellingRatePaise is int && data.defaultSellingRatePaise >= 0 &&
+        (!('openingPackets' in data) || (data.openingPackets is int && data.openingPackets >= 0)) &&
+        (!('openingCostPerPacketPaise' in data) || (data.openingCostPerPacketPaise is int && data.openingCostPerPacketPaise >= 0)) &&
+        data.active is bool;
+    }
+
+    function isValidPurchase(data, businessId) {
+      return hasValidAuditBase(data, businessId) &&
+        isOptString(data, 'billNumber', 64) &&
+        isNonEmptyString(data.supplierId, 128) &&
+        isNonEmptyString(data.supplierName, 120) &&
+        data.dateMillis is int && data.dateMillis > 0 &&
+        data.grossGrams is int && data.grossGrams > 0 &&
+        data.deductionGrams is int && data.deductionGrams >= 0 &&
+        data.acceptedGrams is int && data.acceptedGrams > 0 &&
+        data.inputUnit in ['KG', 'QUINTAL'] &&
+        data.rateBasis in ['PER_KG', 'PER_QUINTAL'] &&
+        data.rateInputPaise is int && data.rateInputPaise >= 0 &&
+        data.ratePerKgPaise is int && data.ratePerKgPaise >= 0 &&
+        (!('bagCount' in data) || (data.bagCount is int && data.bagCount >= 0)) &&
+        data.basicAmountPaise is int && data.basicAmountPaise >= 0 &&
+        data.additionalCostPaise is int && data.additionalCostPaise >= 0 &&
+        (!('additionalCostPaidSeparately' in data) || data.additionalCostPaidSeparately is bool) &&
+        data.discountPaise is int && data.discountPaise >= 0 &&
+        data.finalAmountPaise is int && data.finalAmountPaise >= 0 &&
+        data.landedCostPaise is int && data.landedCostPaise >= 0 &&
+        data.paidNowPaise is int && data.paidNowPaise >= 0 &&
+        isOptString(data, 'paymentMode', 30) &&
+        isOptString(data, 'notes', 500) &&
+        data.status in ['POSTED', 'REVERSED'] &&
+        isOptString(data, 'reversalReason', 300) &&
+        isOptString(data, 'updatedByMemberId', 128) &&
+        isOptString(data, 'updatedByMemberName', 80);
+    }
+
+    function isValidPackingBatch(data, businessId) {
+      return hasValidAuditBase(data, businessId) &&
+        isOptString(data, 'batchCode', 64) &&
+        data.dateMillis is int && data.dateMillis > 0 &&
+        isOptString(data, 'rawLotPurchaseId', 128) &&
+        data.rawConsumedGrams is int && data.rawConsumedGrams > 0 &&
+        isNonEmptyString(data.productId, 128) &&
+        isNonEmptyString(data.productName, 120) &&
+        data.packetWeightGrams is int && data.packetWeightGrams >= 0 &&
+        data.packetsProduced is int && data.packetsProduced > 0 &&
+        data.finishedNetGrams is int && data.finishedNetGrams > 0 &&
+        data.wastageGrams is int &&
+        data.rawMaterialCostPaise is int && data.rawMaterialCostPaise >= 0 &&
+        data.packagingCostPaise is int && data.packagingCostPaise >= 0 &&
+        data.labourCostPaise is int && data.labourCostPaise >= 0 &&
+        data.otherPackingCostPaise is int && data.otherPackingCostPaise >= 0 &&
+        data.totalBatchCostPaise is int && data.totalBatchCostPaise >= 0 &&
+        data.costPerPacketPaise is int && data.costPerPacketPaise >= 0 &&
+        (!('variants' in data) || (data.variants is list && data.variants.size() <= 40)) &&
+        (!('expectedRawGrams' in data) || (data.expectedRawGrams is int && data.expectedRawGrams >= 0)) &&
+        (!('extraRawUsageGrams' in data) || (data.extraRawUsageGrams is int && data.extraRawUsageGrams >= 0)) &&
+        (!('recoverableUnusedRawGrams' in data) || (data.recoverableUnusedRawGrams is int && data.recoverableUnusedRawGrams >= 0)) &&
+        (!('spillageLossGrams' in data) || (data.spillageLossGrams is int && data.spillageLossGrams >= 0)) &&
+        (!('otherLossGrams' in data) || (data.otherLossGrams is int && data.otherLossGrams >= 0)) &&
+        (!('defectivePacketsTotal' in data) || (data.defectivePacketsTotal is int && data.defectivePacketsTotal >= 0)) &&
+        (!('varianceGrams' in data) || data.varianceGrams is int) &&
+        isOptString(data, 'varianceReason', 300) &&
+        isOptString(data, 'editedFromBatchId', 128) &&
+        isOptString(data, 'notes', 500) &&
+        data.status in ['POSTED', 'REVERSED'] &&
+        isOptString(data, 'reversalReason', 300) &&
+        isOptString(data, 'updatedByMemberId', 128) &&
+        isOptString(data, 'updatedByMemberName', 80);
+    }
+
+    function isValidSale(data, businessId) {
+      return hasValidAuditBase(data, businessId) &&
+        (!('saleType' in data) || data.saleType in ['PACKED', 'RAW']) &&
+        isNonEmptyString(data.invoiceNumber, 64) &&
+        isNonEmptyString(data.retailerId, 128) &&
+        isNonEmptyString(data.retailerName, 120) &&
+        data.dateMillis is int && data.dateMillis > 0 &&
+        data.items is list && data.items.size() <= 30 &&
+        ((('saleType' in data) && data.saleType == 'RAW') ? (data.rawQuantityGrams is int && data.rawQuantityGrams > 0 && data.totalWeightGrams > 0) : (data.items.size() >= 1 && data.totalPackets > 0)) &&
+        (!('rawQuantityGrams' in data) || (data.rawQuantityGrams is int && data.rawQuantityGrams >= 0)) &&
+        (!('rawRateBasis' in data) || data.rawRateBasis in ['PER_KG', 'PER_QUINTAL']) &&
+        (!('rawRateInputPaise' in data) || (data.rawRateInputPaise is int && data.rawRateInputPaise >= 0)) &&
+        (!('rawRatePerKgPaise' in data) || (data.rawRatePerKgPaise is int && data.rawRatePerKgPaise >= 0)) &&
+        data.totalPackets is int && data.totalPackets >= 0 &&
+        data.totalWeightGrams is int && data.totalWeightGrams > 0 &&
+        data.grossAmountPaise is int && data.grossAmountPaise >= 0 &&
+        data.discountPaise is int && data.discountPaise >= 0 &&
+        data.deliveryChargePaise is int && data.deliveryChargePaise >= 0 &&
+        data.taxPaise is int && data.taxPaise >= 0 &&
+        data.netSaleAmountPaise is int && data.netSaleAmountPaise >= 0 &&
+        data.grandTotalPaise is int && data.grandTotalPaise >= 0 &&
+        data.receivedNowPaise is int && data.receivedNowPaise >= 0 &&
+        isOptString(data, 'paymentMode', 30) &&
+        data.cogsPaise is int && data.cogsPaise >= 0 &&
+        data.negativeStockOverride is bool &&
+        isOptString(data, 'notes', 500) &&
+        data.status in ['POSTED', 'REVERSED'] &&
+        isOptString(data, 'reversalReason', 300) &&
+        isOptString(data, 'updatedByMemberId', 128) &&
+        isOptString(data, 'updatedByMemberName', 80);
+    }
+
+    function isValidPayment(data, businessId) {
+      return hasValidAuditBase(data, businessId) &&
+        data.direction in ['SUPPLIER_PAYMENT', 'RETAILER_RECEIPT'] &&
+        isNonEmptyString(data.partyId, 128) &&
+        isNonEmptyString(data.partyName, 120) &&
+        data.dateMillis is int && data.dateMillis > 0 &&
+        data.amountPaise is int && data.amountPaise > 0 &&
+        data.mode in ['CASH', 'UPI', 'BANK_TRANSFER', 'CHEQUE', 'OTHER'] &&
+        (!('account' in data) || data.account in ['', 'CASH', 'BANK', 'OTHER']) &&
+        isOptString(data, 'referenceNumber', 80) &&
+        isOptString(data, 'linkedInvoiceId', 128) &&
+        data.allocatedAmountPaise is int && data.allocatedAmountPaise >= 0 && data.allocatedAmountPaise <= data.amountPaise &&
+        isOptString(data, 'notes', 500) &&
+        data.status in ['POSTED', 'REVERSED'] &&
+        isOptString(data, 'reversalReason', 300) &&
+        isOptString(data, 'updatedByMemberId', 128) &&
+        isOptString(data, 'updatedByMemberName', 80);
+    }
+
+    function isValidExpense(data, businessId) {
+      return hasValidAuditBase(data, businessId) &&
+        data.dateMillis is int && data.dateMillis > 0 &&
+        isNonEmptyString(data.category, 80) &&
+        data.costBucket in ['DIRECT_PURCHASE', 'PACKING', 'SELLING_DISTRIBUTION', 'OPERATING', 'OTHER'] &&
+        data.amountPaise is int && data.amountPaise > 0 &&
+        data.mode in ['CASH', 'UPI', 'BANK_TRANSFER', 'CHEQUE', 'OTHER'] &&
+        isOptString(data, 'description', 300) &&
+        isOptString(data, 'partyId', 128) &&
+        isOptString(data, 'partyName', 120) &&
+        isOptString(data, 'linkedRecordId', 128) &&
+        data.includedInBatchCost is bool &&
+        (!('paymentStatus' in data) || data.paymentStatus in ['', 'PAID', 'PARTIALLY_PAID', 'UNPAID', 'LEGACY_REVIEW']) &&
+        (!('paidAmountPaise' in data) || (data.paidAmountPaise is int && data.paidAmountPaise >= 0)) &&
+        data.status in ['POSTED', 'REVERSED'] &&
+        isOptString(data, 'reversalReason', 300) &&
+        isOptString(data, 'updatedByMemberId', 128) &&
+        isOptString(data, 'updatedByMemberName', 80);
+    }
+
+    function isValidExpensePayment(data, businessId) {
+      return hasValidAuditBase(data, businessId) &&
+        isNonEmptyString(data.expenseId, 128) &&
+        isOptString(data, 'expenseCategory', 80) &&
+        isOptString(data, 'partyId', 128) &&
+        isOptString(data, 'partyName', 120) &&
+        data.dateMillis is int && data.dateMillis > 0 &&
+        data.amountPaise is int && data.amountPaise > 0 &&
+        data.mode in ['CASH', 'UPI', 'BANK_TRANSFER', 'CHEQUE', 'OTHER'] &&
+        (!('account' in data) || data.account in ['', 'CASH', 'BANK', 'OTHER']) &&
+        isOptString(data, 'referenceNumber', 80) &&
+        isOptString(data, 'description', 300) &&
+        data.status in ['POSTED', 'REVERSED'] &&
+        isOptString(data, 'reversalReason', 300) &&
+        isOptString(data, 'updatedByMemberId', 128) &&
+        isOptString(data, 'updatedByMemberName', 80);
+    }
+
+    function isValidInventoryMovement(data, businessId) {
+      return hasValidAuditBase(data, businessId) &&
+        data.dateMillis is int && data.dateMillis > 0 &&
+        data.stockType in ['RAW', 'FINISHED', 'PACKAGING'] &&
+        data.movementType in ['PURCHASE_RECEIVED', 'PACKING_CONSUMPTION', 'PACKING_RECOVERABLE_RETURN', 'FINISHED_PRODUCED', 'DEFECTIVE_PACKETS', 'SALE_DISPATCHED', 'RAW_SALE_DISPATCHED', 'SALES_RETURN', 'RAW_SALES_RETURN', 'PURCHASE_RETURN', 'WASTAGE', 'STOCK_ADJUSTMENT', 'OPENING_STOCK'] &&
+        isOptString(data, 'productId', 128) &&
+        isOptString(data, 'productName', 120) &&
+        data.quantityGramsDelta is int &&
+        data.packetsDelta is int &&
+        data.costPaise is int &&
+        isOptString(data, 'linkedRecordId', 128) &&
+        isOptString(data, 'reason', 300) &&
+        (!('status' in data) || data.status in ['POSTED', 'REVERSED']);
+    }
+
+    function isValidReturnRecord(data, businessId) {
+      return hasValidAuditBase(data, businessId) &&
+        data.returnType in ['PURCHASE_RETURN', 'SALE_RETURN', 'RAW_SALE_RETURN'] &&
+        isNonEmptyString(data.partyId, 128) &&
+        isNonEmptyString(data.partyName, 120) &&
+        isOptString(data, 'linkedRecordId', 128) &&
+        isOptString(data, 'productId', 128) &&
+        isOptString(data, 'productName', 120) &&
+        data.dateMillis is int && data.dateMillis > 0 &&
+        data.quantityGrams is int && data.quantityGrams >= 0 &&
+        data.packets is int && data.packets >= 0 &&
+        data.amountPaise is int && data.amountPaise > 0 &&
+        isNonEmptyString(data.reason, 300) &&
+        data.status in ['POSTED', 'REVERSED'] &&
+        isOptString(data, 'reversalReason', 300);
+    }
+
+    function isValidCashFlow(data, businessId) {
+      return hasValidAuditBase(data, businessId) &&
+        data.flowType in ['CAPITAL_IN', 'OWNER_WITHDRAWAL', 'CASH_TO_BANK', 'BANK_TO_CASH'] &&
+        data.account in ['CASH', 'BANK'] &&
+        data.dateMillis is int && data.dateMillis > 0 &&
+        data.amountPaise is int && data.amountPaise > 0 &&
+        isOptString(data, 'notes', 300) &&
+        data.status in ['POSTED', 'REVERSED'];
+    }
+
+    function isValidSeason(data, businessId) {
+      return data.businessId == businessId &&
+        isValidUidList(data.memberUids, 25) &&
+        isNonEmptyString(data.name, 80) &&
+        data.startDateMillis is int && data.startDateMillis > 0 &&
+        data.endDateMillis is int && data.endDateMillis >= data.startDateMillis &&
+        data.closed is bool &&
+        (!('closedAtMillis' in data) || data.closedAtMillis is int) &&
+        isOptString(data, 'closedByMemberName', 80) &&
+        isNonEmptyString(data.createdByUid, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSeasonReport(data, businessId) {
+      return hasValidAuditBase(data, businessId) &&
+        isOptString(data, 'seasonId', 128) &&
+        isNonEmptyString(data.seasonName, 100) &&
+        data.version is int && data.version >= 1 &&
+        data.startDateMillis is int && data.startDateMillis > 0 &&
+        data.endDateMillis is int && data.endDateMillis >= data.startDateMillis &&
+        data.totalSalesPaise is int &&
+        data.totalPurchasesPaise is int &&
+        data.cogsPaise is int &&
+        data.grossProfitPaise is int &&
+        data.totalExpensesPaise is int &&
+        data.netProfitPaise is int &&
+        data.totalReceivablePaise is int &&
+        data.totalPayablePaise is int &&
+        data.closingRawStockGrams is int &&
+        data.closingRawStockValuePaise is int &&
+        data.closingFinishedValuePaise is int &&
+        isOptString(data, 'note', 500);
+    }
+
+    function isValidAuditLog(data, businessId) {
+      return hasValidAuditBase(data, businessId) &&
+        isNonEmptyString(data.action, 60) &&
+        isNonEmptyString(data.entityType, 60) &&
+        isNonEmptyString(data.entityId, 128) &&
+        isNonEmptyString(data.summary, 300) &&
+        isOptString(data, 'reason', 300) &&
+        (!('originalSnapshot' in data) || data.originalSnapshot is map) &&
+        (!('correctedSnapshot' in data) || data.correctedSnapshot is map) &&
+        (!('relatedTransactionIds' in data) || data.relatedTransactionIds is list);
+    }
+
+    function isValidSyncQueueEvent(data, businessId) {
+      return data.businessId == businessId &&
+        isValidUidList(data.memberUids, 25) &&
+        isNonEmptyString(data.tabName, 60) &&
+        isNonEmptyString(data.entityType, 60) &&
+        isNonEmptyString(data.entityId, 128) &&
+        data.syncStatus in ['PENDING', 'SYNCING', 'SYNCED', 'FAILED'] &&
+        data.retryCount is int && data.retryCount >= 0 && data.retryCount <= 1000 &&
+        isOptString(data, 'lastError', 500) &&
+        (!('lastSyncedAtMillis' in data) || data.lastSyncedAtMillis is int) &&
+        isOptString(data, 'payloadSummary', 2000) &&
+        isNonEmptyString(data.createdByUid, 128) &&
+        isNonEmptyString(data.deviceId, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    // --- PAIRING CODES COLLECTION ---
+    match /pairingCodes/{code} {
+      // Exact-code lookup only; list is strictly forbidden to prevent code enumeration
+      allow get: if isSignedIn() && isValidId(code);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidId(code) &&
+        isValidPairingCode(incoming()) &&
+        incoming().keys().hasAll(['businessId', 'businessName', 'createdByUid', 'status', 'expiresAtMillis', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['businessId', 'businessName', 'createdByUid', 'status', 'expiresAtMillis', 'createdAt', 'updatedAt']) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().status == 'ACTIVE' &&
+        isBusinessAdmin(incoming().businessId);
+
+      allow update: if isSignedIn() &&
+        isValidId(code) &&
+        isValidPairingCode(incoming()) &&
+        incoming().businessId == existing().businessId &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        isBusinessAdmin(existing().businessId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(code) && isBusinessAdmin(existing().businessId);
+    }
+
+    // --- ROOT BUSINESSES COLLECTION ---
+    match /businesses/{businessId} {
+      allow get: if isSignedIn() && isValidId(businessId) && request.auth.uid in existing().memberUids;
+      allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+      allow create: if isSignedIn() &&
+        isValidId(businessId) &&
+        isValidBusiness(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().keys().hasAll(['name', 'ownerUid', 'memberUids', 'adminUids', 'defaultWeightUnit', 'costingMethod', 'gstEnabled', 'language', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['name', 'address', 'phone', 'ownerUid', 'memberUids', 'adminUids', 'defaultWeightUnit', 'costingMethod', 'gstEnabled', 'gstin', 'defaultGstBasisPoints', 'openingRawStockGrams', 'openingRawStockValuePaise', 'openingCashPaise', 'openingBankPaise', 'openingBalancesAsOfMillis', 'allowNegativeStockOverride', 'language', 'expenseCategories', 'sheetsWebhookUrl', 'sheetsSpreadsheetId', 'activeSeasonId', 'overdueDaysThreshold', 'createdAt', 'updatedAt']);
+
+      allow update: if isSignedIn() &&
+        isValidId(businessId) &&
+        isValidBusiness(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        request.auth.uid in existing().adminUids &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'address', 'phone', 'memberUids', 'adminUids', 'defaultWeightUnit', 'costingMethod', 'gstEnabled', 'gstin', 'defaultGstBasisPoints', 'openingRawStockGrams', 'openingRawStockValuePaise', 'openingCashPaise', 'openingBankPaise', 'openingBalancesAsOfMillis', 'allowNegativeStockOverride', 'language', 'expenseCategories', 'sheetsWebhookUrl', 'sheetsSpreadsheetId', 'activeSeasonId', 'overdueDaysThreshold', 'updatedAt']);
+
+      allow delete: if false;
+
+      // --- JOIN REQUESTS ---
+      match /joinRequests/{requestUid} {
+        allow get: if isSignedIn() && isValidId(requestUid) && (request.auth.uid == requestUid || request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(requestUid) &&
+          request.auth.uid == requestUid &&
+          isValidJoinRequest(incoming(), businessId) &&
+          incoming().requesterUid == request.auth.uid &&
+          incoming().status == 'PENDING' &&
+          incoming().keys().hasOnly(['businessId', 'requesterUid', 'requesterEmail', 'deviceName', 'deviceId', 'code', 'status', 'memberUids', 'createdAt', 'updatedAt']) &&
+          exists(/databases/$(database)/documents/pairingCodes/$(incoming().code)) &&
+          get(/databases/$(database)/documents/pairingCodes/$(incoming().code)).data.businessId == businessId &&
+          get(/databases/$(database)/documents/pairingCodes/$(incoming().code)).data.status == 'ACTIVE';
+
+        allow update: if isSignedIn() &&
+          isValidId(requestUid) &&
+          isValidJoinRequest(incoming(), businessId) &&
+          incoming().requesterUid == existing().requesterUid &&
+          incoming().createdAt == existing().createdAt &&
+          isBusinessAdmin(businessId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'memberUids', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      // --- MEMBERS ---
+      match /members/{memberId} {
+        allow get: if isSignedIn() && isValidId(memberId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(memberId) &&
+          isValidMember(incoming(), businessId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'name', 'role', 'pinHash', 'active', 'linkedUid', 'registeredDevices', 'createdByUid', 'createdAt', 'updatedAt']) &&
+          isBusinessAdmin(businessId);
+
+        allow update: if isSignedIn() &&
+          isValidId(memberId) &&
+          isValidMember(incoming(), businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          isBusinessAdmin(businessId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'pinHash', 'active', 'linkedUid', 'registeredDevices', 'memberUids', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      // --- DEVICES ---
+      match /devices/{deviceId} {
+        allow get: if isSignedIn() && isValidId(deviceId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(deviceId) &&
+          isValidDevice(incoming(), businessId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'deviceName', 'linkedUid', 'lastMemberId', 'lastMemberName', 'active', 'createdByUid', 'createdAt', 'updatedAt']) &&
+          isBusinessMember(businessId);
+
+        allow update: if isSignedIn() &&
+          isValidId(deviceId) &&
+          isValidDevice(incoming(), businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt && (
+            (isBusinessAdmin(businessId) && incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'lastMemberId', 'lastMemberName', 'active', 'memberUids', 'updatedAt'])) ||
+            (isBusinessMember(businessId) && existing().linkedUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'lastMemberId', 'lastMemberName', 'updatedAt']))
+          );
+
+        allow delete: if false;
+      }
+
+      // --- SUPPLIERS ---
+      match /suppliers/{supplierId} {
+        allow get: if isSignedIn() && isValidId(supplierId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(supplierId) &&
+          isValidParty(incoming(), businessId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'name', 'phone', 'address', 'location', 'gstin', 'openingBalancePaise', 'notes', 'active', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          isBusinessMember(businessId);
+
+        allow update: if isSignedIn() &&
+          isValidId(supplierId) &&
+          isValidParty(incoming(), businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt && (
+            (isBusinessAdmin(businessId) && isMemberSyncUpdate()) ||
+            (isBusinessMember(businessId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'location', 'gstin', 'openingBalancePaise', 'notes', 'active', 'updatedAt']))
+          );
+
+        allow delete: if false;
+      }
+
+      // --- RETAILERS ---
+      match /retailers/{retailerId} {
+        allow get: if isSignedIn() && isValidId(retailerId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(retailerId) &&
+          isValidParty(incoming(), businessId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'name', 'phone', 'address', 'location', 'gstin', 'openingBalancePaise', 'notes', 'active', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          isBusinessMember(businessId);
+
+        allow update: if isSignedIn() &&
+          isValidId(retailerId) &&
+          isValidParty(incoming(), businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt && (
+            (isBusinessAdmin(businessId) && isMemberSyncUpdate()) ||
+            (isBusinessMember(businessId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'location', 'gstin', 'openingBalancePaise', 'notes', 'active', 'updatedAt']))
+          );
+
+        allow delete: if false;
+      }
+
+      // --- PRODUCTS ---
+      match /products/{productId} {
+        allow get: if isSignedIn() && isValidId(productId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(productId) &&
+          isValidProduct(incoming(), businessId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'name', 'category', 'packetWeightGrams', 'packagingType', 'packagingCostPerPacketPaise', 'defaultSellingRatePaise', 'openingPackets', 'openingCostPerPacketPaise', 'active', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          isBusinessMember(businessId);
+
+        allow update: if isSignedIn() &&
+          isValidId(productId) &&
+          isValidProduct(incoming(), businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt && (
+            (isBusinessAdmin(businessId) && isMemberSyncUpdate()) ||
+            (isBusinessMember(businessId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'packetWeightGrams', 'packagingType', 'packagingCostPerPacketPaise', 'defaultSellingRatePaise', 'openingPackets', 'openingCostPerPacketPaise', 'active', 'updatedAt']))
+          );
+
+        allow delete: if false;
+      }
+
+      // --- PURCHASES (Append-only; Owner can reverse) ---
+      match /purchases/{purchaseId} {
+        allow get: if isSignedIn() && isValidId(purchaseId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(purchaseId) &&
+          isValidPurchase(incoming(), businessId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().status == 'POSTED' &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'billNumber', 'supplierId', 'supplierName', 'dateMillis', 'grossGrams', 'deductionGrams', 'acceptedGrams', 'inputUnit', 'rateBasis', 'rateInputPaise', 'ratePerKgPaise', 'bagCount', 'basicAmountPaise', 'additionalCostPaise', 'additionalCostPaidSeparately', 'discountPaise', 'finalAmountPaise', 'landedCostPaise', 'paidNowPaise', 'paymentMode', 'notes', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          isBusinessMember(businessId);
+
+        allow update: if isSignedIn() &&
+          isValidId(purchaseId) &&
+          isValidPurchase(incoming(), businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          isBusinessAdmin(businessId) && (
+            isMemberSyncUpdate() ||
+            (existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
+              isNonEmptyString(incoming().reversalReason, 300) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
+          );
+
+        allow delete: if false;
+      }
+
+      // --- PACKING BATCHES (Append-only; Owner can reverse/replace) ---
+      match /packingBatches/{batchId} {
+        allow get: if isSignedIn() && isValidId(batchId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(batchId) &&
+          isValidPackingBatch(incoming(), businessId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().status == 'POSTED' &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'batchCode', 'dateMillis', 'rawLotPurchaseId', 'rawConsumedGrams', 'productId', 'productName', 'packetWeightGrams', 'packetsProduced', 'finishedNetGrams', 'wastageGrams', 'rawMaterialCostPaise', 'packagingCostPaise', 'labourCostPaise', 'otherPackingCostPaise', 'totalBatchCostPaise', 'costPerPacketPaise', 'variants', 'expectedRawGrams', 'extraRawUsageGrams', 'recoverableUnusedRawGrams', 'spillageLossGrams', 'otherLossGrams', 'defectivePacketsTotal', 'varianceGrams', 'varianceReason', 'editedFromBatchId', 'notes', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          isBusinessMember(businessId);
+
+        allow update: if isSignedIn() &&
+          isValidId(batchId) &&
+          isValidPackingBatch(incoming(), businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          isBusinessAdmin(businessId) && (
+            isMemberSyncUpdate() ||
+            (existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
+              isNonEmptyString(incoming().reversalReason, 300) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
+          );
+
+        allow delete: if false;
+      }
+
+      // --- SALES (Packed & Raw — Append-only; Owner can reverse) ---
+      match /sales/{saleId} {
+        allow get: if isSignedIn() && isValidId(saleId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(saleId) &&
+          isValidSale(incoming(), businessId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().status == 'POSTED' &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'saleType', 'invoiceNumber', 'retailerId', 'retailerName', 'dateMillis', 'items', 'rawQuantityGrams', 'rawRateBasis', 'rawRateInputPaise', 'rawRatePerKgPaise', 'totalPackets', 'totalWeightGrams', 'grossAmountPaise', 'discountPaise', 'deliveryChargePaise', 'taxPaise', 'netSaleAmountPaise', 'grandTotalPaise', 'receivedNowPaise', 'paymentMode', 'cogsPaise', 'negativeStockOverride', 'notes', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          isBusinessMember(businessId);
+
+        allow update: if isSignedIn() &&
+          isValidId(saleId) &&
+          isValidSale(incoming(), businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          isBusinessAdmin(businessId) && (
+            isMemberSyncUpdate() ||
+            (existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
+              isNonEmptyString(incoming().reversalReason, 300) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
+          );
+
+        allow delete: if false;
+      }
+
+      // --- PAYMENTS (Append-only; Owner can reverse) ---
+      match /payments/{paymentId} {
+        allow get: if isSignedIn() && isValidId(paymentId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(paymentId) &&
+          isValidPayment(incoming(), businessId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().status == 'POSTED' &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'direction', 'partyId', 'partyName', 'dateMillis', 'amountPaise', 'mode', 'account', 'referenceNumber', 'linkedInvoiceId', 'allocatedAmountPaise', 'notes', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          isBusinessMember(businessId);
+
+        allow update: if isSignedIn() &&
+          isValidId(paymentId) &&
+          isValidPayment(incoming(), businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          isBusinessAdmin(businessId) && (
+            isMemberSyncUpdate() ||
+            (existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
+              isNonEmptyString(incoming().reversalReason, 300) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
+          );
+
+        allow delete: if false;
+      }
+
+      // --- EXPENSES (Append-only cost record; payment status updates allowed; Owner can reverse) ---
+      match /expenses/{expenseId} {
+        allow get: if isSignedIn() && isValidId(expenseId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(expenseId) &&
+          isValidExpense(incoming(), businessId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().status == 'POSTED' &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'dateMillis', 'category', 'costBucket', 'amountPaise', 'mode', 'description', 'partyId', 'partyName', 'linkedRecordId', 'includedInBatchCost', 'paymentStatus', 'paidAmountPaise', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          isBusinessMember(businessId);
+
+        allow update: if isSignedIn() &&
+          isValidId(expenseId) &&
+          isValidExpense(incoming(), businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt && (
+            (isBusinessAdmin(businessId) && isMemberSyncUpdate()) ||
+            (isBusinessMember(businessId) && existing().status == 'POSTED' && incoming().status == 'POSTED' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'paidAmountPaise', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+            (isBusinessAdmin(businessId) && existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
+              isNonEmptyString(incoming().reversalReason, 300) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
+          );
+
+        allow delete: if false;
+      }
+
+      // --- EXPENSE PAYMENTS (Dedicated cash/bank outflow ledger for expenses) ---
+      match /expensePayments/{expensePaymentId} {
+        allow get: if isSignedIn() && isValidId(expensePaymentId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(expensePaymentId) &&
+          isValidExpensePayment(incoming(), businessId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().status == 'POSTED' &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'expenseId', 'expenseCategory', 'partyId', 'partyName', 'dateMillis', 'amountPaise', 'mode', 'account', 'referenceNumber', 'description', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          isBusinessMember(businessId);
+
+        allow update: if isSignedIn() &&
+          isValidId(expensePaymentId) &&
+          isValidExpensePayment(incoming(), businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          isBusinessAdmin(businessId) && (
+            isMemberSyncUpdate() ||
+            (existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
+              isNonEmptyString(incoming().reversalReason, 300) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
+          );
+
+        allow delete: if false;
+      }
+
+      // --- INVENTORY MOVEMENTS (Immutable append-only ledger; Owner can mark reversed) ---
+      match /inventoryMovements/{movementId} {
+        allow get: if isSignedIn() && isValidId(movementId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(movementId) &&
+          isValidInventoryMovement(incoming(), businessId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'dateMillis', 'stockType', 'movementType', 'productId', 'productName', 'quantityGramsDelta', 'packetsDelta', 'costPaise', 'linkedRecordId', 'reason', 'status', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          isBusinessMember(businessId);
+
+        allow update: if isSignedIn() &&
+          isValidId(movementId) &&
+          isValidInventoryMovement(incoming(), businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          isBusinessAdmin(businessId) && (
+            isMemberSyncUpdate() ||
+            (incoming().status == 'REVERSED' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          );
+
+        allow delete: if false;
+      }
+
+      // --- RETURNS ---
+      match /returns/{returnId} {
+        allow get: if isSignedIn() && isValidId(returnId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(returnId) &&
+          isValidReturnRecord(incoming(), businessId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().status == 'POSTED' &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'returnType', 'partyId', 'partyName', 'linkedRecordId', 'productId', 'productName', 'dateMillis', 'quantityGrams', 'packets', 'amountPaise', 'reason', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          isBusinessMember(businessId);
+
+        allow update: if isSignedIn() &&
+          isValidId(returnId) &&
+          isValidReturnRecord(incoming(), businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          isBusinessAdmin(businessId) && (
+            isMemberSyncUpdate() ||
+            (existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
+              isNonEmptyString(incoming().reversalReason, 300) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedAt']))
+          );
+
+        allow delete: if false;
+      }
+
+      // --- CASH FLOWS (Capital / Withdrawals / Transfers) ---
+      match /cashFlows/{cashFlowId} {
+        allow get: if isSignedIn() && isValidId(cashFlowId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(cashFlowId) &&
+          isValidCashFlow(incoming(), businessId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().status == 'POSTED' &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'flowType', 'account', 'dateMillis', 'amountPaise', 'notes', 'status', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          isBusinessMember(businessId);
+
+        allow update: if isSignedIn() &&
+          isValidId(cashFlowId) &&
+          isValidCashFlow(incoming(), businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          isBusinessAdmin(businessId) && (
+            isMemberSyncUpdate() ||
+            (existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          );
+
+        allow delete: if false;
+      }
+
+      // --- SEASONS ---
+      match /seasons/{seasonId} {
+        allow get: if isSignedIn() && isValidId(seasonId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(seasonId) &&
+          isValidSeason(incoming(), businessId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'name', 'startDateMillis', 'endDateMillis', 'closed', 'closedAtMillis', 'closedByMemberName', 'createdByUid', 'createdAt', 'updatedAt']) &&
+          isBusinessAdmin(businessId);
+
+        allow update: if isSignedIn() &&
+          isValidId(seasonId) &&
+          isValidSeason(incoming(), businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          isBusinessAdmin(businessId) && (
+            isMemberSyncUpdate() ||
+            (!existing().closed && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'startDateMillis', 'endDateMillis', 'closed', 'closedAtMillis', 'closedByMemberName', 'updatedAt']))
+          );
+
+        allow delete: if false;
+      }
+
+      // --- SEASON REPORTS (Immutable versioned snapshots) ---
+      match /seasonReports/{reportId} {
+        allow get: if isSignedIn() && isValidId(reportId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(reportId) &&
+          isValidSeasonReport(incoming(), businessId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'seasonId', 'seasonName', 'version', 'startDateMillis', 'endDateMillis', 'totalSalesPaise', 'totalPurchasesPaise', 'cogsPaise', 'grossProfitPaise', 'totalExpensesPaise', 'netProfitPaise', 'totalReceivablePaise', 'totalPayablePaise', 'closingRawStockGrams', 'closingRawStockValuePaise', 'closingFinishedValuePaise', 'note', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          isBusinessAdmin(businessId);
+
+        allow update: if isSignedIn() &&
+          isValidId(reportId) &&
+          isValidSeasonReport(incoming(), businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          isBusinessAdmin(businessId) &&
+          isMemberSyncUpdate();
+
+        allow delete: if false;
+      }
+
+      // --- AUDIT LOGS (Immutable) ---
+      match /auditLogs/{logId} {
+        allow get: if isSignedIn() && isValidId(logId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(logId) &&
+          isValidAuditLog(incoming(), businessId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'action', 'entityType', 'entityId', 'summary', 'reason', 'originalSnapshot', 'correctedSnapshot', 'relatedTransactionIds', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          isBusinessMember(businessId);
+
+        allow update: if isSignedIn() &&
+          isValidId(logId) &&
+          isValidAuditLog(incoming(), businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          isBusinessAdmin(businessId) &&
+          isMemberSyncUpdate();
+
+        allow delete: if false;
+      }
+
+      // --- SYNC QUEUE (Google Sheets Mirror) ---
+      match /syncQueue/{eventId} {
+        allow get: if isSignedIn() && isValidId(eventId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(eventId) &&
+          isValidSyncQueueEvent(incoming(), businessId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'tabName', 'entityType', 'entityId', 'syncStatus', 'retryCount', 'lastError', 'lastSyncedAtMillis', 'payloadSummary', 'createdByUid', 'deviceId', 'createdAt', 'updatedAt']) &&
+          isBusinessMember(businessId);
+
+        allow update: if isSignedIn() &&
+          isValidId(eventId) &&
+          isValidSyncQueueEvent(incoming(), businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt && (
+            (isBusinessAdmin(businessId) && isMemberSyncUpdate()) ||
+            (isBusinessMember(businessId) && incoming().diff(existing()).affectedKeys().hasOnly(['syncStatus', 'retryCount', 'lastError', 'lastSyncedAtMillis', 'payloadSummary', 'updatedAt']))
+          );
+
+        allow delete: if false;
+      }
+    }
+  }
+}
