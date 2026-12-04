@@ -264,6 +264,13 @@ class BusinessViewModel(
         StringsCatalog.forLanguage(lang)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), StringsCatalog.English)
 
+    val dashboardPanels: StateFlow<List<DashboardPanelConfig>> = _selectedBusinessId
+        .flatMapLatest { bizId ->
+            if (bizId.isNullOrBlank()) flowOf(DashboardPreferenceManager.DEFAULT_PANELS)
+            else businessRepo.observeDashboardPreferences(bizId)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), DashboardPreferenceManager.DEFAULT_PANELS)
+
     val homeMetrics: StateFlow<HomeDashboardMetrics> = workspace.map { ws ->
         val biz = ws.business ?: return@map emptyHomeMetrics()
         AccountingEngine.computeHomeDashboard(
@@ -425,6 +432,64 @@ class BusinessViewModel(
                 )
             )
         }
+        ws.expensePayments.forEach {
+            list.add(
+                RecentActivityItem(
+                    id = it.id,
+                    type = "EXPENSE_PAYMENT",
+                    title = it.expenseCategory.ifBlank { "Expense Payment" },
+                    subtitle = "${it.mode.replace('_', ' ')} • ${it.description.ifBlank { it.partyName.ifBlank { "Settlement" } }}",
+                    amountDisplay = Formatters.formatRupees(it.amountPaise),
+                    dateMillis = it.dateMillis,
+                    operatorName = it.createdByMemberName,
+                    reversed = EntryStatus.fromRaw(it.status) == EntryStatus.REVERSED,
+                    rawAmountPaise = it.amountPaise
+                )
+            )
+        }
+        ws.movements
+            .filter { MovementType.fromRaw(it.movementType) == MovementType.STOCK_ADJUSTMENT }
+            .forEach {
+                val qtyStr = if (StockType.fromRaw(it.stockType) == StockType.RAW) {
+                    Formatters.formatWeight(it.quantityGramsDelta)
+                } else {
+                    "${it.packetsDelta} pkts"
+                }
+                list.add(
+                    RecentActivityItem(
+                        id = it.id,
+                        type = "STOCK_ADJUSTMENT",
+                        title = it.productName.ifBlank { "Raw Mungfali" },
+                        subtitle = "Stock Adj ($qtyStr) • ${it.reason}",
+                        amountDisplay = Formatters.formatRupees(kotlin.math.abs(it.costPaise)),
+                        dateMillis = it.dateMillis,
+                        operatorName = it.createdByMemberName,
+                        reversed = EntryStatus.fromRaw(it.status) == EntryStatus.REVERSED,
+                        rawAmountPaise = it.costPaise
+                    )
+                )
+            }
+        ws.cashFlows.forEach {
+            val label = when (CashFlowType.fromRaw(it.flowType)) {
+                CashFlowType.CAPITAL_IN -> "Capital In (${it.account})"
+                CashFlowType.OWNER_WITHDRAWAL -> "Owner Withdrawal (${it.account})"
+                CashFlowType.CASH_TO_BANK -> "Transfer Cash -> Bank"
+                CashFlowType.BANK_TO_CASH -> "Transfer Bank -> Cash"
+            }
+            list.add(
+                RecentActivityItem(
+                    id = it.id,
+                    type = "CASH_FLOW",
+                    title = label,
+                    subtitle = it.notes.ifBlank { it.flowType.replace('_', ' ') },
+                    amountDisplay = Formatters.formatRupees(it.amountPaise),
+                    dateMillis = it.dateMillis,
+                    operatorName = it.createdByMemberName,
+                    reversed = EntryStatus.fromRaw(it.status) == EntryStatus.REVERSED,
+                    rawAmountPaise = it.amountPaise
+                )
+            )
+        }
         list.sortedByDescending { it.dateMillis }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
@@ -567,6 +632,22 @@ class BusinessViewModel(
         runAction(message) { businessRepo.updateBusinessSettings(biz.id, updates) }
     }
 
+    fun saveDashboardPanels(panels: List<DashboardPanelConfig>, onSaved: () -> Unit = {}) {
+        val biz = workspace.value.business ?: return
+        runAction("Dashboard layout saved") {
+            businessRepo.saveDashboardPreferences(biz.id, panels)
+                .also { if (it.isSuccess) onSaved() }
+        }
+    }
+
+    fun resetDashboardPanels(onReset: () -> Unit = {}) {
+        val biz = workspace.value.business ?: return
+        runAction("Dashboard reset to default") {
+            businessRepo.saveDashboardPreferences(biz.id, DashboardPreferenceManager.resetToDefault())
+                .also { if (it.isSuccess) onReset() }
+        }
+    }
+
     fun saveMember(existingId: String?, name: String, role: MemberRole, pin: String, active: Boolean) {
         val biz = workspace.value.business ?: return
         runAction("Member saved") {
@@ -675,6 +756,48 @@ class BusinessViewModel(
         }
     }
 
+    fun editPurchase(
+        original: PurchaseRecord,
+        supplier: PartyRecord,
+        dateMillis: Long,
+        billNumber: String,
+        inputUnit: WeightUnit,
+        rateBasis: RateBasis,
+        rateInputPaise: Long,
+        bagCount: Long,
+        calc: PurchaseCalcResult,
+        paidNowPaise: Long,
+        paymentMode: PaymentMode,
+        notes: String,
+        reason: String,
+        onSaved: () -> Unit
+    ) {
+        val biz = workspace.value.business ?: return
+        val op = activeOperator.value ?: return
+        if (!isCurrentOperatorOwner()) {
+            _statusBanner.value = "Only Owner/Admin can edit posted entries."
+            return
+        }
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
+                val res = txRepo.correctPurchase(
+                    biz, original, supplier, dateMillis, billNumber, inputUnit, rateBasis, rateInputPaise,
+                    bagCount, calc, paidNowPaise, paymentMode, notes, reason, op, devId
+                )
+                res.onSuccess {
+                    _statusBanner.value = "Purchase updated (${Formatters.formatRupees(calc.finalAmountPaise)})"
+                    triggerBackgroundSheetsSync()
+                    onSaved()
+                }.onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to update purchase" }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
     fun savePacking(
         product: ProductRecord,
         dateMillis: Long,
@@ -731,14 +854,58 @@ class BusinessViewModel(
                 )
                 val totalPkts = calc.variants.sumOf { it.packetsProduced }
                 res.onSuccess {
-                    _statusBanner.value = if (editedFromBatchId.isNotBlank()) {
-                        "Packing batch updated ($totalPkts pkts)"
-                    } else {
-                        "Packing saved ($totalPkts pkts across ${calc.variants.size} size(s))"
-                    }
+                    _statusBanner.value = "Packing saved ($totalPkts pkts across ${calc.variants.size} size(s))"
                     triggerBackgroundSheetsSync()
                     onSaved()
                 }.onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to save packing" }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun editPackingBatch(
+        original: PackingBatchRecord,
+        dateMillis: Long,
+        rawLotPurchaseId: String,
+        calc: PackingCalcResult,
+        varianceReason: String,
+        notes: String,
+        reason: String,
+        onSaved: () -> Unit
+    ) {
+        val ws = workspace.value
+        val biz = ws.business ?: return
+        val op = activeOperator.value ?: return
+        if (!isCurrentOperatorOwner()) {
+            _statusBanner.value = "Only Owner/Admin can edit posted packing batches."
+            return
+        }
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
+                val linkedMovs = ws.movements.filter { it.linkedRecordId == original.id }
+                val res = txRepo.correctPackingBatch(
+                    business = biz,
+                    original = original,
+                    dateMillis = dateMillis,
+                    rawLotPurchaseId = rawLotPurchaseId,
+                    calc = calc,
+                    varianceReason = varianceReason,
+                    notes = notes,
+                    existingLinkedMovements = linkedMovs,
+                    reason = reason,
+                    operator = op,
+                    deviceId = devId
+                )
+                val totalPkts = calc.variants.sumOf { it.packetsProduced }
+                res.onSuccess {
+                    _statusBanner.value = "Packing batch ${original.batchCode} updated ($totalPkts pkts)"
+                    triggerBackgroundSheetsSync()
+                    onSaved()
+                }.onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to update packing batch" }
             } finally {
                 _isBusy.value = false
             }
@@ -787,6 +954,51 @@ class BusinessViewModel(
         }
     }
 
+    fun editSale(
+        original: SaleRecord,
+        retailer: PartyRecord,
+        dateMillis: Long,
+        items: List<SaleLineItem>,
+        calc: SaleCalcResult,
+        paymentMode: PaymentMode,
+        negativeStockOverride: Boolean,
+        notes: String,
+        reason: String,
+        onSaved: () -> Unit
+    ) {
+        val ws = workspace.value
+        val biz = ws.business ?: return
+        val op = activeOperator.value ?: return
+        if (!isCurrentOperatorOwner()) {
+            _statusBanner.value = "Only Owner/Admin can edit posted entries."
+            return
+        }
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
+                val otherSales = ws.sales.filter { it.id != original.id }
+                val linkedMovs = ws.movements.filter { it.linkedRecordId == original.id }
+                val otherMovs = ws.movements.filter { it.linkedRecordId != original.id }
+                val itemsWithCogs = AccountingEngine.estimateSaleCogs(
+                    biz, ws.products, ws.packingBatches, otherSales, ws.returns, otherMovs, items
+                )
+                val res = txRepo.correctPackedSale(
+                    biz, original, retailer, dateMillis, itemsWithCogs, calc,
+                    paymentMode, negativeStockOverride, notes, linkedMovs, reason, op, devId
+                )
+                res.onSuccess {
+                    _statusBanner.value = "Sale ${original.invoiceNumber} updated (${Formatters.formatRupees(calc.grandTotalPaise)})"
+                    triggerBackgroundSheetsSync()
+                    onSaved()
+                }.onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to update sale" }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
     fun saveRawSale(
         retailer: PartyRecord,
         dateMillis: Long,
@@ -824,6 +1036,51 @@ class BusinessViewModel(
                     triggerBackgroundSheetsSync()
                     onSaved(saleId)
                 }.onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to save raw sale" }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun editRawSale(
+        original: SaleRecord,
+        retailer: PartyRecord,
+        dateMillis: Long,
+        rawRateBasis: RateBasis,
+        rawRateInputPaise: Long,
+        calc: SaleCalcResult,
+        paymentMode: PaymentMode,
+        negativeStockOverride: Boolean,
+        notes: String,
+        reason: String,
+        onSaved: () -> Unit
+    ) {
+        val ws = workspace.value
+        val biz = ws.business ?: return
+        val op = activeOperator.value ?: return
+        if (!isCurrentOperatorOwner()) {
+            _statusBanner.value = "Only Owner/Admin can edit posted entries."
+            return
+        }
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
+                val otherSales = ws.sales.filter { it.id != original.id }
+                val otherMovs = ws.movements.filter { it.linkedRecordId != original.id }
+                val rawCogs = AccountingEngine.estimateRawSaleCogs(
+                    biz, ws.purchases, ws.packingBatches, otherSales, ws.returns, otherMovs, calc.rawQuantityGrams
+                )
+                val res = txRepo.correctRawSale(
+                    biz, original, retailer, dateMillis, rawRateBasis, rawRateInputPaise,
+                    calc, rawCogs, paymentMode, negativeStockOverride, notes, reason, op, devId
+                )
+                res.onSuccess {
+                    _statusBanner.value = "Raw Sale ${original.invoiceNumber} updated (${Formatters.formatRupees(calc.grandTotalPaise)})"
+                    triggerBackgroundSheetsSync()
+                    onSaved()
+                }.onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to update raw sale" }
             } finally {
                 _isBusy.value = false
             }
@@ -921,6 +1178,66 @@ class BusinessViewModel(
         }
     }
 
+    fun editExpense(
+        original: ExpenseRecord,
+        dateMillis: Long,
+        category: String,
+        costBucket: ExpenseBucket,
+        amountPaise: Long,
+        mode: PaymentMode,
+        description: String,
+        partyId: String,
+        partyName: String,
+        includedInBatchCost: Boolean,
+        paidNowPaise: Long?,
+        paymentDateMillis: Long,
+        paymentReference: String,
+        reason: String,
+        onSaved: () -> Unit
+    ) {
+        val ws = workspace.value
+        val biz = ws.business ?: return
+        val op = activeOperator.value ?: return
+        if (!isCurrentOperatorOwner()) {
+            _statusBanner.value = "Only Owner/Admin can edit posted entries."
+            return
+        }
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
+                val res = txRepo.correctExpense(
+                    business = biz,
+                    original = original,
+                    dateMillis = dateMillis,
+                    category = category,
+                    costBucket = costBucket,
+                    amountPaise = amountPaise,
+                    mode = mode,
+                    description = description,
+                    partyId = partyId,
+                    partyName = partyName,
+                    includedInBatchCost = includedInBatchCost,
+                    existingExpensePayments = ws.expensePayments,
+                    paidNowPaise = paidNowPaise,
+                    paymentDateMillis = paymentDateMillis,
+                    paymentReference = paymentReference,
+                    reason = reason,
+                    operator = op,
+                    deviceId = devId
+                )
+                res.onSuccess {
+                    _statusBanner.value = "Expense updated (${Formatters.formatRupees(amountPaise)})"
+                    triggerBackgroundSheetsSync()
+                    onSaved()
+                }.onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to update expense" }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
     fun payExpense(
         expense: ExpenseRecord,
         existingPaidPaise: Long,
@@ -1008,6 +1325,140 @@ class BusinessViewModel(
         }
     }
 
+    fun editPayment(
+        original: PaymentRecord,
+        party: PartyRecord,
+        dateMillis: Long,
+        amountPaise: Long,
+        mode: PaymentMode,
+        referenceNumber: String,
+        linkedInvoiceId: String,
+        allocatedAmountPaise: Long,
+        notes: String,
+        reason: String,
+        onSaved: () -> Unit = {}
+    ) {
+        val biz = workspace.value.business ?: return
+        val op = activeOperator.value ?: return
+        if (!isCurrentOperatorOwner()) {
+            _statusBanner.value = "Only Owner/Admin can edit posted entries."
+            return
+        }
+        runAction("Payment updated (${Formatters.formatRupees(amountPaise)})") {
+            val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
+            txRepo.correctPayment(
+                biz, original, party, dateMillis, amountPaise, mode,
+                referenceNumber, linkedInvoiceId, allocatedAmountPaise, notes, reason, op, devId
+            ).also { if (it.isSuccess) onSaved() }
+        }
+    }
+
+    fun editExpensePayment(
+        original: ExpensePaymentRecord,
+        parentExpense: ExpenseRecord,
+        amountPaise: Long,
+        paymentDateMillis: Long,
+        mode: PaymentMode,
+        referenceNumber: String,
+        description: String,
+        reason: String,
+        onSaved: () -> Unit = {}
+    ) {
+        val ws = workspace.value
+        val biz = ws.business ?: return
+        val op = activeOperator.value ?: return
+        if (!isCurrentOperatorOwner()) {
+            _statusBanner.value = "Only Owner/Admin can edit posted entries."
+            return
+        }
+        runAction("Expense payment updated (${Formatters.formatRupees(amountPaise)})") {
+            val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
+            txRepo.correctExpensePayment(
+                biz, original, parentExpense, ws.expensePayments, amountPaise, paymentDateMillis,
+                mode, referenceNumber, description, reason, op, devId
+            ).also { if (it.isSuccess) onSaved() }
+        }
+    }
+
+    fun editReturn(
+        original: ReturnRecord,
+        party: PartyRecord,
+        linkedRecordId: String,
+        product: ProductRecord?,
+        dateMillis: Long,
+        quantityGrams: Long,
+        packets: Long,
+        amountPaise: Long,
+        returnReason: String,
+        reason: String,
+        onSaved: () -> Unit = {}
+    ) {
+        val biz = workspace.value.business ?: return
+        val op = activeOperator.value ?: return
+        if (!isCurrentOperatorOwner()) {
+            _statusBanner.value = "Only Owner/Admin can edit posted entries."
+            return
+        }
+        runAction("Return updated") {
+            val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
+            txRepo.correctReturn(
+                biz, original, party, linkedRecordId, product, dateMillis, quantityGrams,
+                packets, amountPaise, returnReason, reason, op, devId
+            ).also { if (it.isSuccess) onSaved() }
+        }
+    }
+
+    fun editStockAdjustment(
+        original: InventoryMovementRecord,
+        stockType: StockType,
+        product: ProductRecord?,
+        dateMillis: Long,
+        quantityGramsDelta: Long,
+        packetsDelta: Long,
+        costPaise: Long,
+        adjustmentReason: String,
+        reason: String,
+        onSaved: () -> Unit = {}
+    ) {
+        val biz = workspace.value.business ?: return
+        val op = activeOperator.value ?: return
+        if (!isCurrentOperatorOwner()) {
+            _statusBanner.value = "Only Owner/Admin can edit posted entries."
+            return
+        }
+        runAction("Stock adjustment updated") {
+            val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
+            txRepo.correctStockAdjustment(
+                biz, original, stockType, product, dateMillis, quantityGramsDelta,
+                packetsDelta, costPaise, adjustmentReason, reason, op, devId
+            ).also { if (it.isSuccess) onSaved() }
+        }
+    }
+
+    fun editCashFlow(
+        original: CashFlowRecord,
+        flowType: CashFlowType,
+        account: String,
+        dateMillis: Long,
+        amountPaise: Long,
+        notes: String,
+        reason: String,
+        onSaved: () -> Unit = {}
+    ) {
+        val biz = workspace.value.business ?: return
+        val op = activeOperator.value ?: return
+        if (!isCurrentOperatorOwner()) {
+            _statusBanner.value = "Only Owner/Admin can edit posted entries."
+            return
+        }
+        runAction("Cash/bank entry updated") {
+            val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
+            txRepo.correctCashFlow(
+                biz, original, flowType, account, dateMillis, amountPaise, notes, reason, op, devId
+            ).also { if (it.isSuccess) onSaved() }
+        }
+    }
+
     fun reverseEntry(collectionName: String, docId: String, reason: String, onReversed: () -> Unit = {}) {
         val ws = workspace.value
         val biz = ws.business ?: return
@@ -1018,10 +1469,47 @@ class BusinessViewModel(
         val linkedMovementIds = if (collectionName == "inventoryMovements") emptyList() else {
             ws.movements.filter { it.linkedRecordId == docId }.map { it.id }
         }
+        val remainingExpPaid = if (collectionName == "expensePayments") {
+            val target = ws.expensePayments.firstOrNull { it.id == docId }
+            target?.let { t ->
+                ws.expensePayments
+                    .filter { it.expenseId == t.expenseId && it.id != docId && EntryStatus.fromRaw(it.status) == EntryStatus.POSTED }
+                    .sumOf { it.amountPaise }
+            }
+        } else null
         runAction("Entry reversed with audit trail") {
             val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
-            txRepo.reverseEntry(biz, collectionName, docId, reason, op, devId, linkedExpPayments, linkedMovementIds)
+            txRepo.reverseEntry(biz, collectionName, docId, reason, op, devId, linkedExpPayments, linkedMovementIds, remainingExpPaid)
                 .also { if (it.isSuccess) onReversed() }
+        }
+    }
+
+    fun restoreEntry(collectionName: String, docId: String, reason: String, onRestored: () -> Unit = {}) {
+        val ws = workspace.value
+        val biz = ws.business ?: return
+        val op = activeOperator.value ?: return
+        if (!isCurrentOperatorOwner()) {
+            _statusBanner.value = "Only Owner/Admin can restore reversed records."
+            return
+        }
+        val linkedExpPayments = if (collectionName == "expenses") {
+            ws.expensePayments.filter { it.expenseId == docId && it.reversalReason.startsWith("Parent expenses deleted:") }
+        } else emptyList()
+        val linkedMovementIds = if (collectionName == "inventoryMovements") emptyList() else {
+            ws.movements.filter { it.linkedRecordId == docId }.map { it.id }
+        }
+        val restoredExpPaid = if (collectionName == "expensePayments") {
+            val target = ws.expensePayments.firstOrNull { it.id == docId }
+            target?.let { t ->
+                ws.expensePayments
+                    .filter { it.expenseId == t.expenseId && (it.id == docId || EntryStatus.fromRaw(it.status) == EntryStatus.POSTED) }
+                    .sumOf { it.amountPaise }
+            }
+        } else null
+        runAction("Entry restored with new correction version") {
+            val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
+            txRepo.restoreEntry(biz, collectionName, docId, reason, op, devId, linkedExpPayments, linkedMovementIds, restoredExpPaid)
+                .also { if (it.isSuccess) onRestored() }
         }
     }
 

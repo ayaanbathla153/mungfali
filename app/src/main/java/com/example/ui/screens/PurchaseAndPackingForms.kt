@@ -38,6 +38,7 @@ fun PurchaseFormScreen(
     workspace: BusinessWorkspaceData,
     initialSupplierId: String? = null,
     repeatFrom: PurchaseRecord? = null,
+    editingPurchase: PurchaseRecord? = null,
     isBusy: Boolean,
     onQuickAddSupplier: (name: String, phone: String, onCreated: (String) -> Unit) -> Unit,
     onSave: (
@@ -53,37 +54,74 @@ fun PurchaseFormScreen(
         paymentMode: PaymentMode,
         notes: String
     ) -> Unit,
+    onUpdate: (
+        original: PurchaseRecord,
+        supplier: PartyRecord,
+        dateMillis: Long,
+        billNumber: String,
+        inputUnit: WeightUnit,
+        rateBasis: RateBasis,
+        rateInputPaise: Long,
+        bagCount: Long,
+        calc: PurchaseCalcResult,
+        paidNowPaise: Long,
+        paymentMode: PaymentMode,
+        notes: String,
+        reason: String
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
     onClose: () -> Unit
 ) {
     BackHandler(onBack = onClose)
 
+    val isEditing = editingPurchase != null
+    val prefill = editingPurchase ?: repeatFrom
     val defaultUnit = WeightUnit.fromRaw(workspace.business?.defaultWeightUnit)
-    var selectedSupplierId by remember { mutableStateOf(repeatFrom?.supplierId ?: initialSupplierId ?: "") }
+    var selectedSupplierId by remember { mutableStateOf(prefill?.supplierId ?: initialSupplierId ?: "") }
     val selectedSupplier = workspace.suppliers.firstOrNull { it.id == selectedSupplierId }
 
-    var dateMillis by remember { mutableStateOf(System.currentTimeMillis()) }
-    var inputUnit by remember { mutableStateOf(repeatFrom?.let { WeightUnit.fromRaw(it.inputUnit) } ?: defaultUnit) }
-    var rateBasis by remember { mutableStateOf(repeatFrom?.let { RateBasis.fromRaw(it.rateBasis) } ?: RateBasis.PER_KG) }
+    var dateMillis by remember { mutableStateOf(editingPurchase?.dateMillis ?: System.currentTimeMillis()) }
+    var inputUnit by remember { mutableStateOf(prefill?.let { WeightUnit.fromRaw(it.inputUnit) } ?: defaultUnit) }
+    var rateBasis by remember { mutableStateOf(prefill?.let { RateBasis.fromRaw(it.rateBasis) } ?: RateBasis.PER_KG) }
 
     var qtyText by remember {
         mutableStateOf(
-            repeatFrom?.let {
+            prefill?.let {
                 if (WeightUnit.fromRaw(it.inputUnit) == WeightUnit.QUINTAL) (it.grossGrams / 100_000.0).toString()
                 else (it.grossGrams / 1_000.0).toString()
             } ?: ""
         )
     }
-    var rateText by remember { mutableStateOf(repeatFrom?.let { Formatters.paiseToInputString(it.rateInputPaise) } ?: "") }
-    var paidNowText by remember { mutableStateOf("") }
-    var paymentMode by remember { mutableStateOf(PaymentMode.CASH) }
-    var showOptional by remember { mutableStateOf(repeatFrom != null) }
-    var billNumber by remember { mutableStateOf("") }
-    var bagCountText by remember { mutableStateOf(repeatFrom?.bagCount?.takeIf { it > 0 }?.toString() ?: "") }
-    var deductionText by remember { mutableStateOf("") }
-    var additionalCostText by remember { mutableStateOf(repeatFrom?.additionalCostPaise?.takeIf { it > 0 }?.let { Formatters.paiseToInputString(it) } ?: "") }
-    var additionalCostPaidSeparately by remember { mutableStateOf(repeatFrom?.additionalCostPaidSeparately ?: false) }
-    var discountText by remember { mutableStateOf("") }
-    var notes by remember { mutableStateOf(repeatFrom?.notes ?: "") }
+    var rateText by remember {
+        mutableStateOf(
+            prefill?.let {
+                val effectiveRate = when {
+                    it.rateInputPaise > 0L -> it.rateInputPaise
+                    RateBasis.fromRaw(it.rateBasis) == RateBasis.PER_QUINTAL -> it.ratePerKgPaise * 100L
+                    else -> it.ratePerKgPaise
+                }
+                Formatters.paiseToInputString(effectiveRate)
+            } ?: ""
+        )
+    }
+    var paidNowText by remember {
+        mutableStateOf(editingPurchase?.paidNowPaise?.takeIf { it > 0 }?.let { Formatters.paiseToInputString(it) } ?: "")
+    }
+    var paymentMode by remember {
+        mutableStateOf(editingPurchase?.let { PaymentMode.fromRaw(it.paymentMode) } ?: PaymentMode.CASH)
+    }
+    var showOptional by remember { mutableStateOf(prefill != null) }
+    var billNumber by remember { mutableStateOf(editingPurchase?.billNumber ?: "") }
+    var bagCountText by remember { mutableStateOf(prefill?.bagCount?.takeIf { it > 0 }?.toString() ?: "") }
+    var deductionText by remember {
+        mutableStateOf(editingPurchase?.deductionGrams?.takeIf { it > 0 }?.let { (it / 1_000.0).toString() } ?: "")
+    }
+    var additionalCostText by remember { mutableStateOf(prefill?.additionalCostPaise?.takeIf { it > 0 }?.let { Formatters.paiseToInputString(it) } ?: "") }
+    var additionalCostPaidSeparately by remember { mutableStateOf(prefill?.additionalCostPaidSeparately ?: false) }
+    var discountText by remember {
+        mutableStateOf(editingPurchase?.discountPaise?.takeIf { it > 0 }?.let { Formatters.paiseToInputString(it) } ?: "")
+    }
+    var notes by remember { mutableStateOf(prefill?.notes ?: "") }
+    var editReason by remember { mutableStateOf("") }
     var showQuickAdd by remember { mutableStateOf(false) }
 
     val grossGrams = Formatters.parseWeightToGrams(qtyText, inputUnit) ?: 0L
@@ -104,7 +142,7 @@ fun PurchaseFormScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(strings.addPurchase, fontWeight = FontWeight.Bold) },
+                title = { Text(if (isEditing) "Edit ${strings.purchase}" else strings.addPurchase, fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onClose, modifier = Modifier.testTag("purchase_back_button")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -300,21 +338,47 @@ fun PurchaseFormScreen(
                 )
             }
 
+            if (isEditing) {
+                OutlinedTextField(
+                    value = editReason,
+                    onValueChange = { editReason = it },
+                    label = { Text("Reason for edit *") },
+                    placeholder = { Text("e.g. Corrected weight or rate") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("purchase_edit_reason_input")
+                )
+            }
+
             Button(
                 onClick = {
                     val sup = selectedSupplier ?: return@Button
-                    onSave(
-                        sup, dateMillis, billNumber.trim(), inputUnit, rateBasis, ratePaise,
-                        bagCountText.toLongOrNull() ?: 0L, calc, paidNowPaise, paymentMode, notes.trim()
-                    )
+                    val bagCount = bagCountText.toLongOrNull() ?: 0L
+                    if (editingPurchase != null) {
+                        onUpdate(
+                            editingPurchase, sup, dateMillis, billNumber.trim(), inputUnit, rateBasis, ratePaise,
+                            bagCount, calc, paidNowPaise, paymentMode, notes.trim(), editReason.trim()
+                        )
+                    } else {
+                        onSave(
+                            sup, dateMillis, billNumber.trim(), inputUnit, rateBasis, ratePaise,
+                            bagCount, calc, paidNowPaise, paymentMode, notes.trim()
+                        )
+                    }
                 },
-                enabled = !isBusy && selectedSupplier != null && calc.acceptedGrams > 0L && calc.finalAmountPaise > 0L,
+                enabled = !isBusy && selectedSupplier != null && calc.acceptedGrams > 0L && calc.finalAmountPaise > 0L && (!isEditing || editReason.trim().length >= 3),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp)
                     .testTag("purchase_save_button")
             ) {
-                Text(if (isBusy) "Saving..." else "${strings.save} ${strings.purchase}", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    when {
+                        isBusy -> "Saving..."
+                        isEditing -> "Update ${strings.purchase}"
+                        else -> "${strings.save} ${strings.purchase}"
+                    },
+                    style = MaterialTheme.typography.titleMedium
+                )
             }
             Spacer(Modifier.height(24.dp))
         }
@@ -336,8 +400,8 @@ private data class DraftPackingVariant(
     val uid: Int,
     val productId: String,
     val packetsText: String,
-    val defectiveText: String,
-    val pkgOverrideText: String
+    val pkgPerPacketText: String,
+    val labourPerPacketText: String
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -356,26 +420,49 @@ fun PackingFormScreen(
         notes: String,
         editedFromBatchId: String
     ) -> Unit,
+    onUpdateBatch: (
+        original: PackingBatchRecord,
+        dateMillis: Long,
+        rawLotPurchaseId: String,
+        calc: PackingCalcResult,
+        varianceReason: String,
+        notes: String,
+        reason: String
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
     onClose: () -> Unit
 ) {
     BackHandler(onBack = onClose)
 
+    val isEditing = editingBatch != null
     val biz = workspace.business ?: return
     val activeProducts = workspace.products.filter { it.active }
     val initialVariants = remember(editingBatch, activeProducts) {
         val existing = editingBatch?.effectiveVariants().orEmpty()
         if (existing.isNotEmpty()) {
             existing.mapIndexed { idx, v ->
+                val prod = activeProducts.firstOrNull { it.id == v.productId }
+                val pkgPerPkt = when {
+                    v.packagingCostPerPacketPaise > 0L -> v.packagingCostPerPacketPaise
+                    v.packetsProduced > 0L && v.packagingCostPaise > 0L -> v.packagingCostPaise / v.packetsProduced
+                    else -> prod?.packagingCostPerPacketPaise ?: 0L
+                }
+                val labPerPkt = when {
+                    v.labourCostPerPacketPaise > 0L -> v.labourCostPerPacketPaise
+                    v.packetsProduced > 0L && v.labourCostPaise > 0L -> v.labourCostPaise / v.packetsProduced
+                    else -> 0L
+                }
                 DraftPackingVariant(
                     uid = idx + 1,
                     productId = v.productId,
                     packetsText = v.packetsProduced.toString(),
-                    defectiveText = if (v.defectivePackets > 0L) v.defectivePackets.toString() else "",
-                    pkgOverrideText = if (v.packagingCostPaise > 0L) Formatters.paiseToInputString(v.packagingCostPaise) else ""
+                    pkgPerPacketText = if (pkgPerPkt > 0L) Formatters.paiseToInputString(pkgPerPkt) else "",
+                    labourPerPacketText = if (labPerPkt > 0L) Formatters.paiseToInputString(labPerPkt) else ""
                 )
             }
         } else {
-            listOf(DraftPackingVariant(1, activeProducts.firstOrNull()?.id ?: "", "", "", ""))
+            val firstProd = activeProducts.firstOrNull()
+            val defPkg = firstProd?.packagingCostPerPacketPaise?.takeIf { it > 0L }?.let { Formatters.paiseToInputString(it) } ?: ""
+            listOf(DraftPackingVariant(1, firstProd?.id ?: "", "", defPkg, ""))
         }
     }
 
@@ -385,13 +472,14 @@ fun PackingFormScreen(
 
     val initialGrossKg = editingBatch?.let { (it.rawConsumedGrams + it.recoverableUnusedRawGrams) / 1000.0 }
     var grossRawKgText by remember(editingBatch?.id) { mutableStateOf(initialGrossKg?.let { if (it > 0) "%.3f".format(it).trimEnd('0').trimEnd('.') else "" } ?: "") }
+    var manualRawEdited by remember(editingBatch?.id) { mutableStateOf(editingBatch != null) }
     var recoverableKgText by remember(editingBatch?.id) { mutableStateOf(editingBatch?.recoverableUnusedRawGrams?.takeIf { it > 0L }?.let { (it / 1000.0).toString() } ?: "") }
     var spillageKgText by remember(editingBatch?.id) { mutableStateOf(editingBatch?.spillageLossGrams?.takeIf { it > 0L }?.let { (it / 1000.0).toString() } ?: "") }
     var otherLossKgText by remember(editingBatch?.id) { mutableStateOf(editingBatch?.otherLossGrams?.takeIf { it > 0L }?.let { (it / 1000.0).toString() } ?: "") }
-    var labourCostText by remember(editingBatch?.id) { mutableStateOf(editingBatch?.labourCostPaise?.takeIf { it > 0L }?.let { Formatters.paiseToInputString(it) } ?: "") }
     var otherCostText by remember(editingBatch?.id) { mutableStateOf(editingBatch?.otherPackingCostPaise?.takeIf { it > 0L }?.let { Formatters.paiseToInputString(it) } ?: "") }
     var varianceReason by remember(editingBatch?.id) { mutableStateOf(editingBatch?.varianceReason ?: "") }
     var notes by remember(editingBatch?.id) { mutableStateOf(editingBatch?.notes ?: "") }
+    var editReason by remember(editingBatch?.id) { mutableStateOf("") }
     var showLossDetails by remember(editingBatch?.id) {
         mutableStateOf(editingBatch != null && (editingBatch.recoverableUnusedRawGrams > 0L || editingBatch.spillageLossGrams > 0L || editingBatch.otherLossGrams > 0L))
     }
@@ -401,20 +489,31 @@ fun PackingFormScreen(
         variantRows.mapNotNull { row ->
             val prod = activeProducts.firstOrNull { it.id == row.productId } ?: return@mapNotNull null
             val pkts = row.packetsText.toLongOrNull() ?: 0L
-            val def = row.defectiveText.toLongOrNull() ?: 0L
-            val pkgOverride = row.pkgOverrideText.takeIf { it.isNotBlank() }?.let { Formatters.parseRupeesToPaise(it) }
-            if (pkts <= 0L && def <= 0L) null else PackingVariantInput(prod, pkts, def, pkgOverride)
+            val pkgPerPkt = Formatters.parseRupeesToPaise(row.pkgPerPacketText) ?: prod.packagingCostPerPacketPaise
+            val labPerPkt = Formatters.parseRupeesToPaise(row.labourPerPacketText) ?: 0L
+            if (pkts <= 0L) null else PackingVariantInput(
+                product = prod,
+                packetsProduced = pkts,
+                defectivePackets = 0L,
+                packagingCostOverridePaise = null,
+                packagingCostPerPacketPaise = pkgPerPkt,
+                labourCostPerPacketPaise = labPerPkt
+            )
         }
     }
 
     val expectedRawGrams = remember(variantInputs) {
         variantInputs.sumOf { it.packetsProduced * it.product.packetWeightGrams }
     }
+    LaunchedEffect(expectedRawGrams, manualRawEdited) {
+        if (!manualRawEdited && expectedRawGrams > 0L) {
+            grossRawKgText = "%.3f".format(expectedRawGrams / 1000.0).trimEnd('0').trimEnd('.')
+        }
+    }
     val grossIssuedGrams = Formatters.parseWeightToGrams(grossRawKgText, WeightUnit.KG) ?: 0L
     val recoverableGrams = Formatters.parseWeightToGrams(recoverableKgText, WeightUnit.KG) ?: 0L
     val spillageGrams = Formatters.parseWeightToGrams(spillageKgText, WeightUnit.KG) ?: 0L
     val otherLossGrams = Formatters.parseWeightToGrams(otherLossKgText, WeightUnit.KG) ?: 0L
-    val labourCostPaise = Formatters.parseRupeesToPaise(labourCostText) ?: 0L
     val otherCostPaise = Formatters.parseRupeesToPaise(otherCostText) ?: 0L
 
     // Exclude the batch being edited from existing batches so raw stock & costing preview are exact!
@@ -426,7 +525,7 @@ fun PackingFormScreen(
 
     val calc = remember(
         biz, workspace.purchases, effectiveBatches, workspace.sales, workspace.returns, workspace.movements,
-        grossIssuedGrams, recoverableGrams, spillageGrams, otherLossGrams, variantInputs, labourCostPaise, otherCostPaise
+        grossIssuedGrams, recoverableGrams, spillageGrams, otherLossGrams, variantInputs, otherCostPaise
     ) {
         if (variantInputs.isNotEmpty() && grossIssuedGrams > 0L) {
             AccountingEngine.estimateSmartPackingBatch(
@@ -441,7 +540,7 @@ fun PackingFormScreen(
                 spillageLossGrams = spillageGrams,
                 otherLossGrams = otherLossGrams,
                 variantInputs = variantInputs,
-                labourCostPaise = labourCostPaise,
+                labourCostPaise = 0L,
                 otherPackingCostPaise = otherCostPaise
             )
         } else null
@@ -479,7 +578,7 @@ fun PackingFormScreen(
                 }
                 if (editingBatch != null) {
                     Text(
-                        "Editing atomically reverses ${editingBatch.batchCode} and posts a corrected replacement batch with full audit trail.",
+                        "Editing updates ${editingBatch.batchCode} atomically and recalculates raw & finished stock with full audit trail.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -510,50 +609,53 @@ fun PackingFormScreen(
                             products = activeProducts,
                             selectedId = row.productId,
                             onSelect = { chosen ->
-                                variantRows = variantRows.map { if (it.uid == row.uid) it.copy(productId = chosen.id) else it }
+                                val defPkg = chosen.packagingCostPerPacketPaise.takeIf { it > 0L }?.let { Formatters.paiseToInputString(it) } ?: ""
+                                variantRows = variantRows.map {
+                                    if (it.uid == row.uid) it.copy(productId = chosen.id, pkgPerPacketText = defPkg) else it
+                                }
                             }
                         )
                         Spacer(Modifier.height(8.dp))
+                        NumericTextField(
+                            value = row.packetsText,
+                            onValueChange = { v -> variantRows = variantRows.map { if (it.uid == row.uid) it.copy(packetsText = v) else it } },
+                            label = "Packets Produced",
+                            allowDecimal = false,
+                            enableVoice = true,
+                            testTag = if (idx == 0) "packing_packets_input" else "packing_packets_input_$idx",
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(6.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             NumericTextField(
-                                value = row.packetsText,
-                                onValueChange = { v -> variantRows = variantRows.map { if (it.uid == row.uid) it.copy(packetsText = v) else it } },
-                                label = "Good Packets",
-                                allowDecimal = false,
-                                enableVoice = true,
-                                testTag = if (idx == 0) "packing_packets_input" else "packing_packets_input_$idx",
-                                modifier = Modifier.weight(1f)
-                            )
-                            NumericTextField(
-                                value = row.defectiveText,
-                                onValueChange = { v -> variantRows = variantRows.map { if (it.uid == row.uid) it.copy(defectiveText = v) else it } },
-                                label = "Defective (opt)",
-                                allowDecimal = false,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                "Expected Raw: ${Formatters.formatWeight(expectedWt)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = HarvestGreen
-                            )
-                            NumericTextField(
-                                value = row.pkgOverrideText,
-                                onValueChange = { v -> variantRows = variantRows.map { if (it.uid == row.uid) it.copy(pkgOverrideText = v) else it } },
-                                label = "Pkg Cost ₹ (auto)",
+                                value = row.pkgPerPacketText,
+                                onValueChange = { v -> variantRows = variantRows.map { if (it.uid == row.uid) it.copy(pkgPerPacketText = v) else it } },
+                                label = "Pkg / pkt (₹)",
                                 prefixText = "₹",
-                                modifier = Modifier.width(150.dp)
+                                modifier = Modifier.weight(1f)
+                            )
+                            NumericTextField(
+                                value = row.labourPerPacketText,
+                                onValueChange = { v -> variantRows = variantRows.map { if (it.uid == row.uid) it.copy(labourPerPacketText = v) else it } },
+                                label = "Labour / pkt (₹)",
+                                prefixText = "₹",
+                                modifier = Modifier.weight(1f)
                             )
                         }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Expected Raw: ${Formatters.formatWeight(expectedWt)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = HarvestGreen
+                        )
                     }
                 }
 
                 OutlinedButton(
                     onClick = {
                         val nextProd = activeProducts.firstOrNull { p -> variantRows.none { it.productId == p.id } } ?: activeProducts.first()
-                        variantRows = variantRows + DraftPackingVariant(nextUid++, nextProd.id, "", "", "")
+                        val defPkg = nextProd.packagingCostPerPacketPaise.takeIf { it > 0L }?.let { Formatters.paiseToInputString(it) } ?: ""
+                        variantRows = variantRows + DraftPackingVariant(nextUid++, nextProd.id, "", defPkg, "")
                     },
                     modifier = Modifier.fillMaxWidth().testTag("packing_add_variant_button")
                 ) {
@@ -563,18 +665,22 @@ fun PackingFormScreen(
                 }
             }
 
-            // Gross Raw Issued + Smart 1-Tap Expected Raw fill
+            // Gross Raw Issued + Auto-Expected Raw sync
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 NumericTextField(
                     value = grossRawKgText,
-                    onValueChange = { grossRawKgText = it },
-                    label = "Gross Raw Issued (kg)",
+                    onValueChange = {
+                        manualRawEdited = true
+                        grossRawKgText = it
+                    },
+                    label = "Actual Raw Used (kg)",
                     enableVoice = true,
                     testTag = "packing_raw_kg_input",
                     modifier = Modifier.weight(1f)
                 )
                 if (expectedRawGrams > 0L) {
                     TextButton(onClick = {
+                        manualRawEdited = false
                         grossRawKgText = "%.3f".format(expectedRawGrams / 1000.0).trimEnd('0').trimEnd('.')
                     }) {
                         Text("Use ${Formatters.formatWeight(expectedRawGrams)}")
@@ -582,22 +688,13 @@ fun PackingFormScreen(
                 }
             }
 
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                NumericTextField(
-                    value = labourCostText,
-                    onValueChange = { labourCostText = it },
-                    label = "Batch Labour (₹)",
-                    prefixText = "₹",
-                    modifier = Modifier.weight(1f)
-                )
-                NumericTextField(
-                    value = otherCostText,
-                    onValueChange = { otherCostText = it },
-                    label = "Other Packing (₹)",
-                    prefixText = "₹",
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            NumericTextField(
+                value = otherCostText,
+                onValueChange = { otherCostText = it },
+                label = "Other Packing Cost (₹, optional)",
+                prefixText = "₹",
+                modifier = Modifier.fillMaxWidth()
+            )
 
             TextButton(onClick = { showLossDetails = !showLossDetails }) {
                 Text(if (showLossDetails) "Hide Recoverable Raw & Loss Breakdown" else "+ Recoverable Raw Returned, Spillage & Other Loss")
@@ -658,7 +755,7 @@ fun PackingFormScreen(
                     }
                     HorizontalDivider(Modifier.padding(vertical = 6.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Raw Cost (${biz.costingMethod}) + Pack + Labour")
+                        Text("Raw Cost (${CostingMethod.fromRaw(biz.costingMethod).name}) + Pack + Labour")
                         Text(Formatters.formatRupees(calc.totalBatchCostPaise), style = NumericBodyStyle, fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.height(4.dp))
@@ -696,6 +793,17 @@ fun PackingFormScreen(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            if (isEditing) {
+                OutlinedTextField(
+                    value = editReason,
+                    onValueChange = { editReason = it },
+                    label = { Text("Reason for edit *") },
+                    placeholder = { Text("e.g. Corrected packets or raw weight") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("packing_edit_reason_input")
+                )
+            }
+
             val goodPacketsTotal = calc?.variants?.sumOf { it.packetsProduced } ?: 0L
             val varianceReasonOk = calc?.requiresVarianceReason != true || varianceReason.trim().length >= 3
 
@@ -704,18 +812,20 @@ fun PackingFormScreen(
                     val c = calc ?: return@Button
                     if (c.wastageWarning != null) {
                         showWarningConfirm = true
+                    } else if (editingBatch != null) {
+                        onUpdateBatch(editingBatch, dateMillis, "", c, varianceReason.trim(), notes.trim(), editReason.trim())
                     } else {
-                        onSaveSmart(dateMillis, "", c, varianceReason.trim(), notes.trim(), editingBatch?.id ?: "")
+                        onSaveSmart(dateMillis, "", c, varianceReason.trim(), notes.trim(), "")
                     }
                 },
-                enabled = !isBusy && calc != null && calc.rawConsumedGrams > 0L && goodPacketsTotal > 0L && varianceReasonOk,
+                enabled = !isBusy && calc != null && calc.rawConsumedGrams > 0L && goodPacketsTotal > 0L && varianceReasonOk && (!isEditing || editReason.trim().length >= 3),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp)
                     .testTag("packing_save_button")
             ) {
                 Text(
-                    if (isBusy) "Saving..." else if (editingBatch != null) "Save Edited Batch" else "${strings.save} ${strings.packing}",
+                    if (isBusy) "Saving..." else if (editingBatch != null) "Update Packing Batch" else "${strings.save} ${strings.packing}",
                     style = MaterialTheme.typography.titleMedium
                 )
             }
@@ -731,7 +841,11 @@ fun PackingFormScreen(
             confirmButton = {
                 Button(onClick = {
                     showWarningConfirm = false
-                    onSaveSmart(dateMillis, "", calc, varianceReason.trim(), notes.trim(), editingBatch?.id ?: "")
+                    if (editingBatch != null) {
+                        onUpdateBatch(editingBatch, dateMillis, "", calc, varianceReason.trim(), notes.trim(), editReason.trim())
+                    } else {
+                        onSaveSmart(dateMillis, "", calc, varianceReason.trim(), notes.trim(), "")
+                    }
                 }) { Text("Confirm & Save") }
             },
             dismissButton = {

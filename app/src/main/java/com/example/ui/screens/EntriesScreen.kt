@@ -41,7 +41,53 @@ fun EntriesScreen(
     canWrite: Boolean,
     initialTypeFilter: String = "ALL",
     onRepeatPurchase: (PurchaseRecord) -> Unit,
+    onEditPurchase: (PurchaseRecord) -> Unit = {},
     onRepeatSale: (SaleRecord) -> Unit,
+    onEditSale: (SaleRecord) -> Unit = {},
+    onEditExpense: (ExpenseRecord) -> Unit = {},
+    onEditPayment: (PaymentRecord) -> Unit = {},
+    onEditExpensePayment: (
+        original: ExpensePaymentRecord,
+        parentExpense: ExpenseRecord,
+        amountPaise: Long,
+        paymentDateMillis: Long,
+        mode: PaymentMode,
+        referenceNumber: String,
+        description: String,
+        reason: String
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onEditReturn: (
+        original: ReturnRecord,
+        party: PartyRecord,
+        linkedRecordId: String,
+        product: ProductRecord?,
+        dateMillis: Long,
+        quantityGrams: Long,
+        packets: Long,
+        amountPaise: Long,
+        returnReason: String,
+        editReason: String
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
+    onEditStockAdjustment: (
+        original: InventoryMovementRecord,
+        stockType: StockType,
+        product: ProductRecord?,
+        dateMillis: Long,
+        quantityGramsDelta: Long,
+        packetsDelta: Long,
+        costPaise: Long,
+        adjustmentReason: String,
+        editReason: String
+    ) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onEditCashFlow: (
+        original: CashFlowRecord,
+        flowType: CashFlowType,
+        account: String,
+        dateMillis: Long,
+        amountPaise: Long,
+        notes: String,
+        editReason: String
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
     onEditPackingBatch: (PackingBatchRecord) -> Unit,
     onPayExpense: (
         expense: ExpenseRecord,
@@ -59,6 +105,7 @@ fun EntriesScreen(
         paymentDateMillis: Long
     ) -> Unit,
     onReverseEntry: (collectionName: String, docId: String, reason: String) -> Unit,
+    onRestoreEntry: (collectionName: String, docId: String, reason: String) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -141,7 +188,10 @@ fun EntriesScreen(
             "PAYMENT" to strings.payment,
             "EXPENSE" to strings.expense,
             "EXPENSE_DUE" to "Unpaid / Review",
-            "RETURN" to "Returns"
+            "EXPENSE_PAYMENT" to "Expense Payments",
+            "RETURN" to "Returns",
+            "STOCK_ADJUSTMENT" to "Stock Adj",
+            "CASH_FLOW" to "Cash / Bank"
         )
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(typeChips) { (code, label) ->
@@ -205,7 +255,27 @@ fun EntriesScreen(
                 ExportManager.shareFile(context, pdf, "application/pdf", "Share Invoice ${sale.invoiceNumber}")
             },
             onRepeatPurchase = { selectedItem = null; onRepeatPurchase(it) },
+            onEditPurchase = { selectedItem = null; onEditPurchase(it) },
             onRepeatSale = { selectedItem = null; onRepeatSale(it) },
+            onEditSale = { selectedItem = null; onEditSale(it) },
+            onEditExpense = { selectedItem = null; onEditExpense(it) },
+            onEditPayment = { selectedItem = null; onEditPayment(it) },
+            onEditExpensePayment = { orig, exp, amt, dt, mode, refNo, desc, reason ->
+                selectedItem = null
+                onEditExpensePayment(orig, exp, amt, dt, mode, refNo, desc, reason)
+            },
+            onEditReturn = { orig, party, linkedId, prod, dt, grams, pkts, amt, retReason, editReason ->
+                selectedItem = null
+                onEditReturn(orig, party, linkedId, prod, dt, grams, pkts, amt, retReason, editReason)
+            },
+            onEditStockAdjustment = { orig, st, prod, dt, gDelta, pDelta, cost, adjReason, editReason ->
+                selectedItem = null
+                onEditStockAdjustment(orig, st, prod, dt, gDelta, pDelta, cost, adjReason, editReason)
+            },
+            onEditCashFlow = { orig, ft, acc, dt, amt, notes, editReason ->
+                selectedItem = null
+                onEditCashFlow(orig, ft, acc, dt, amt, notes, editReason)
+            },
             onEditPackingBatch = { selectedItem = null; onEditPackingBatch(it) },
             onPayExpense = { exp, existingPaid, amt, dt, mode, refNo, desc ->
                 selectedItem = null
@@ -218,6 +288,10 @@ fun EntriesScreen(
             onReverse = { col, id, reason ->
                 selectedItem = null
                 onReverseEntry(col, id, reason)
+            },
+            onRestore = { col, id, reason ->
+                selectedItem = null
+                onRestoreEntry(col, id, reason)
             },
             onDismiss = { selectedItem = null }
         )
@@ -233,7 +307,53 @@ fun EntryDetailModal(
     canWrite: Boolean,
     onShareSalePdf: (SaleRecord) -> Unit,
     onRepeatPurchase: (PurchaseRecord) -> Unit,
+    onEditPurchase: (PurchaseRecord) -> Unit = {},
     onRepeatSale: (SaleRecord) -> Unit,
+    onEditSale: (SaleRecord) -> Unit = {},
+    onEditExpense: (ExpenseRecord) -> Unit = {},
+    onEditPayment: (PaymentRecord) -> Unit = {},
+    onEditExpensePayment: (
+        original: ExpensePaymentRecord,
+        parentExpense: ExpenseRecord,
+        amountPaise: Long,
+        paymentDateMillis: Long,
+        mode: PaymentMode,
+        referenceNumber: String,
+        description: String,
+        reason: String
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onEditReturn: (
+        original: ReturnRecord,
+        party: PartyRecord,
+        linkedRecordId: String,
+        product: ProductRecord?,
+        dateMillis: Long,
+        quantityGrams: Long,
+        packets: Long,
+        amountPaise: Long,
+        returnReason: String,
+        editReason: String
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
+    onEditStockAdjustment: (
+        original: InventoryMovementRecord,
+        stockType: StockType,
+        product: ProductRecord?,
+        dateMillis: Long,
+        quantityGramsDelta: Long,
+        packetsDelta: Long,
+        costPaise: Long,
+        adjustmentReason: String,
+        editReason: String
+    ) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onEditCashFlow: (
+        original: CashFlowRecord,
+        flowType: CashFlowType,
+        account: String,
+        dateMillis: Long,
+        amountPaise: Long,
+        notes: String,
+        editReason: String
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
     onEditPackingBatch: (PackingBatchRecord) -> Unit,
     onPayExpense: (
         expense: ExpenseRecord,
@@ -251,12 +371,19 @@ fun EntryDetailModal(
         paymentDateMillis: Long
     ) -> Unit,
     onReverse: (collectionName: String, docId: String, reason: String) -> Unit,
+    onRestore: (collectionName: String, docId: String, reason: String) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit
 ) {
     var showReverseConfirm by remember { mutableStateOf(false) }
     var reverseReason by remember { mutableStateOf("") }
+    var showRestoreConfirm by remember { mutableStateOf(false) }
+    var restoreReason by remember { mutableStateOf("") }
     var showPayExpenseDialog by remember { mutableStateOf(false) }
     var showLegacyConfirmPaidDialog by remember { mutableStateOf(false) }
+    var editingExpensePaymentTarget by remember { mutableStateOf<Pair<ExpensePaymentRecord, ExpenseRecord>?>(null) }
+    var showEditReturnDialog by remember { mutableStateOf(false) }
+    var showEditStockAdjDialog by remember { mutableStateOf(false) }
+    var showEditCashFlowDialog by remember { mutableStateOf(false) }
 
     val collectionName = when (item.type) {
         "PURCHASE" -> "purchases"
@@ -264,6 +391,9 @@ fun EntryDetailModal(
         "PACKING" -> "packingBatches"
         "PAYMENT_IN", "PAYMENT_OUT" -> "payments"
         "EXPENSE" -> "expenses"
+        "EXPENSE_PAYMENT" -> "expensePayments"
+        "STOCK_ADJUSTMENT" -> "inventoryMovements"
+        "CASH_FLOW" -> "cashFlows"
         else -> "returns"
     }
 
@@ -272,6 +402,11 @@ fun EntryDetailModal(
     val batch = if (item.type == "PACKING") workspace.packingBatches.firstOrNull { it.id == item.id } else null
     val payment = if (item.type == "PAYMENT_IN" || item.type == "PAYMENT_OUT") workspace.payments.firstOrNull { it.id == item.id } else null
     val expense = if (item.type == "EXPENSE") workspace.expenses.firstOrNull { it.id == item.id } else null
+    val expensePayment = if (item.type == "EXPENSE_PAYMENT") workspace.expensePayments.firstOrNull { it.id == item.id } else null
+    val parentExpenseForPayment = expensePayment?.let { ep -> workspace.expenses.firstOrNull { it.id == ep.expenseId } }
+    val returnRecord = if (item.type == "RETURN") workspace.returns.firstOrNull { it.id == item.id } else null
+    val stockAdjustment = if (item.type == "STOCK_ADJUSTMENT") workspace.movements.firstOrNull { it.id == item.id } else null
+    val cashFlow = if (item.type == "CASH_FLOW") workspace.cashFlows.firstOrNull { it.id == item.id } else null
     val syncEv = workspace.syncQueue.firstOrNull { it.entityId == item.id }
 
     AlertDialog(
@@ -417,10 +552,22 @@ fun EntryDetailModal(
                                 summary.payments.forEach { pay ->
                                     val acct = PaymentAccount.fromRaw(pay.account) ?: PaymentAccount.fromMode(PaymentMode.fromRaw(pay.mode))
                                     val ref = if (pay.referenceNumber.isNotBlank()) " • Ref ${pay.referenceNumber}" else ""
-                                    Text(
-                                        "• ${Formatters.formatShortDate(pay.dateMillis)}: ${Formatters.formatRupees(pay.amountPaise)} via ${pay.mode.replace('_', ' ')} (${acct.name})$ref",
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "• ${Formatters.formatShortDate(pay.dateMillis)}: ${Formatters.formatRupees(pay.amountPaise)} via ${pay.mode.replace('_', ' ')} (${acct.name})$ref",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (isOwner && !item.reversed) {
+                                            TextButton(onClick = { editingExpensePaymentTarget = pay to e }) {
+                                                Text("Edit")
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             if (summary.outstandingAmountPaise > 0L && canWrite && !item.reversed) {
@@ -433,6 +580,36 @@ fun EntryDetailModal(
                             }
                         }
                     }
+                }
+
+                expensePayment?.let { ep ->
+                    val acct = PaymentAccount.fromRaw(ep.account) ?: PaymentAccount.fromMode(PaymentMode.fromRaw(ep.mode))
+                    Text("Category: ${ep.expenseCategory}")
+                    Text("Mode: ${ep.mode.replace('_', ' ')} (${acct.name}) • Ref: ${ep.referenceNumber.ifBlank { "—" }}")
+                    if (ep.partyName.isNotBlank()) Text("Payee: ${ep.partyName}")
+                    if (ep.description.isNotBlank()) Text("Notes: ${ep.description}")
+                }
+
+                returnRecord?.let { r ->
+                    Text("Type: ${r.returnType.replace('_', ' ')}")
+                    Text("Party: ${r.partyName}")
+                    if (r.productName.isNotBlank()) Text("Product: ${r.productName}")
+                    if (r.packets > 0L) Text("Packets: ${r.packets}")
+                    if (r.quantityGrams > 0L) Text("Weight: ${Formatters.formatWeight(r.quantityGrams)}")
+                    Text("Reason: ${r.reason}")
+                }
+
+                stockAdjustment?.let { adj ->
+                    Text("Stock: ${adj.stockType} • ${adj.productName.ifBlank { "Raw Mungfali" }}")
+                    Text("Delta: ${if (StockType.fromRaw(adj.stockType) == StockType.RAW) Formatters.formatWeight(adj.quantityGramsDelta) else "${adj.packetsDelta} pkts"}")
+                    Text("Valuation Impact: ${Formatters.formatRupees(adj.costPaise)}")
+                    Text("Reason: ${adj.reason}")
+                }
+
+                cashFlow?.let { cf ->
+                    Text("Flow Type: ${cf.flowType.replace('_', ' ')}")
+                    Text("Account: ${cf.account}")
+                    if (cf.notes.isNotBlank()) Text("Notes: ${cf.notes}")
                 }
 
                 if (item.reversed) {
@@ -459,6 +636,27 @@ fun EntryDetailModal(
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Confirm Delete") }
                 }
+
+                if (showRestoreConfirm) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Restore ${item.title}? Its stock, party balance, cash/bank and reports will be recalculated and a new correction version will be recorded.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = restoreReason,
+                        onValueChange = { restoreReason = it },
+                        label = { Text("Reason for restore *") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = { onRestore(collectionName, item.id, restoreReason.trim()) },
+                        enabled = restoreReason.trim().length >= 3,
+                        colors = ButtonDefaults.buttonColors(containerColor = HarvestGreen),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Confirm Restore") }
+                }
             }
         },
         confirmButton = {
@@ -466,9 +664,33 @@ fun EntryDetailModal(
                 if (sale != null) {
                     TextButton(onClick = { onShareSalePdf(sale) }) { Text("PDF") }
                     TextButton(onClick = { onRepeatSale(sale) }) { Text("Repeat") }
+                    if (isOwner && !item.reversed) {
+                        TextButton(onClick = { onEditSale(sale) }) { Text("Edit") }
+                    }
                 }
                 if (purchase != null) {
                     TextButton(onClick = { onRepeatPurchase(purchase) }) { Text("Repeat") }
+                    if (isOwner && !item.reversed) {
+                        TextButton(onClick = { onEditPurchase(purchase) }) { Text("Edit") }
+                    }
+                }
+                if (expense != null && isOwner && !item.reversed) {
+                    TextButton(onClick = { onEditExpense(expense) }) { Text("Edit") }
+                }
+                if (payment != null && isOwner && !item.reversed) {
+                    TextButton(onClick = { onEditPayment(payment) }) { Text("Edit") }
+                }
+                if (expensePayment != null && parentExpenseForPayment != null && isOwner && !item.reversed) {
+                    TextButton(onClick = { editingExpensePaymentTarget = expensePayment to parentExpenseForPayment }) { Text("Edit") }
+                }
+                if (returnRecord != null && isOwner && !item.reversed) {
+                    TextButton(onClick = { showEditReturnDialog = true }) { Text("Edit") }
+                }
+                if (stockAdjustment != null && isOwner && !item.reversed) {
+                    TextButton(onClick = { showEditStockAdjDialog = true }) { Text("Edit") }
+                }
+                if (cashFlow != null && isOwner && !item.reversed) {
+                    TextButton(onClick = { showEditCashFlowDialog = true }) { Text("Edit") }
                 }
                 if (batch != null && isOwner && !item.reversed) {
                     TextButton(onClick = { onEditPackingBatch(batch) }) { Text("Edit Batch") }
@@ -476,6 +698,11 @@ fun EntryDetailModal(
                 if (isOwner && !item.reversed && !showReverseConfirm) {
                     TextButton(onClick = { showReverseConfirm = true }) {
                         Text("Delete", color = TerracottaRed)
+                    }
+                }
+                if (isOwner && item.reversed && !showRestoreConfirm) {
+                    TextButton(onClick = { showRestoreConfirm = true }) {
+                        Text("Restore", color = HarvestGreen)
                     }
                 }
                 TextButton(onClick = onDismiss) { Text("Close") }
@@ -516,6 +743,54 @@ fun EntryDetailModal(
             },
             dismissButton = {
                 TextButton(onClick = { showLegacyConfirmPaidDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    editingExpensePaymentTarget?.let { (epay, parentExp) ->
+        EditExpensePaymentDialog(
+            expensePayment = epay,
+            parentExpense = parentExp,
+            allExpensePayments = workspace.expensePayments,
+            onDismiss = { editingExpensePaymentTarget = null },
+            onSave = { amt, dt, mode, refNo, desc, reason ->
+                editingExpensePaymentTarget = null
+                onEditExpensePayment(epay, parentExp, amt, dt, mode, refNo, desc, reason)
+            }
+        )
+    }
+
+    if (showEditReturnDialog && returnRecord != null) {
+        EditReturnDialog(
+            returnRecord = returnRecord,
+            workspace = workspace,
+            onDismiss = { showEditReturnDialog = false },
+            onSave = { party, linkedId, prod, dt, grams, pkts, amt, retReason, editReason ->
+                showEditReturnDialog = false
+                onEditReturn(returnRecord, party, linkedId, prod, dt, grams, pkts, amt, retReason, editReason)
+            }
+        )
+    }
+
+    if (showEditStockAdjDialog && stockAdjustment != null) {
+        EditStockAdjustmentDialog(
+            movement = stockAdjustment,
+            workspace = workspace,
+            onDismiss = { showEditStockAdjDialog = false },
+            onSave = { st, prod, dt, gDelta, pDelta, cost, adjReason, editReason ->
+                showEditStockAdjDialog = false
+                onEditStockAdjustment(stockAdjustment, st, prod, dt, gDelta, pDelta, cost, adjReason, editReason)
+            }
+        )
+    }
+
+    if (showEditCashFlowDialog && cashFlow != null) {
+        EditCashFlowDialog(
+            cashFlow = cashFlow,
+            onDismiss = { showEditCashFlowDialog = false },
+            onSave = { ft, acc, dt, amt, notes, editReason ->
+                showEditCashFlowDialog = false
+                onEditCashFlow(cashFlow, ft, acc, dt, amt, notes, editReason)
             }
         )
     }

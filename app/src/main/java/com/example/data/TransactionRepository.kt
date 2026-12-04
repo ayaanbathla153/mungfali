@@ -1,10 +1,14 @@
 package com.example.data
 
 import com.example.domain.Formatters
+import com.example.domain.CorrectionEffectOperation
+import com.example.domain.CorrectionExecutionResult
+import com.example.domain.CorrectionPlanner
 import com.example.domain.PackingCalcResult
 import com.example.domain.PurchaseCalcResult
 import com.example.domain.SaleCalcResult
 import com.example.domain.SeasonFinalReport
+import com.example.domain.TransactionCorrectionPlan
 import com.example.model.*
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -97,6 +101,521 @@ class TransactionRepository(
         data.entries
             .filter { it.key !in setOf("createdAt", "updatedAt") }
             .associate { (key, value) -> key to value.toString().take(2_000) }
+
+    /**
+     * Phase 1A correction executor. Typed form adapters construct a validated plan in Phase 1B.
+     * It is deliberately not exposed to UI code: a correction either commits its source, linked
+     * effects, audit and idempotency record together, or commits nothing.
+     */
+    suspend fun executeCorrection(
+        business: Business,
+        plan: TransactionCorrectionPlan,
+        operator: MemberProfile,
+        deviceId: String
+    ): Result<CorrectionExecutionResult> {
+        val path = "businesses/${business.id}/${plan.type.collection}/${plan.transactionId}"
+        return try {
+            val uid = businessRepo.requireUserId()
+            require(MemberRole.fromRaw(operator.role) == MemberRole.OWNER) { "Only Owner/Admin can correct posted records." }
+            CorrectionPlanner.validate(plan)
+            val businessRef = db.collection("businesses").document(business.id)
+            val targetRef = businessRef.collection(plan.type.collection).document(plan.transactionId)
+            val correctionRef = businessRef.collection("transactionCorrections").document(plan.correctionId)
+
+            val result = db.runTransaction { tx ->
+                // All reads precede every write. This is required by Firestore transactions.
+                val existingCorrection = tx.get(correctionRef)
+                if (existingCorrection.exists()) {
+                    require(existingCorrection.getString("requestHash") == plan.requestHash) { "Correction ID was already used for a different request." }
+                    return@runTransaction CorrectionExecutionResult(
+                        correctionId = plan.correctionId,
+                        appliedVersion = existingCorrection.getLong("appliedVersion") ?: plan.nextVersion,
+                        replayed = true
+                    )
+                }
+                val target = tx.get(targetRef)
+                require(target.exists()) { "Original transaction no longer exists." }
+                require(target.getString("status") == EntryStatus.POSTED.name) { "Only posted transactions can be corrected." }
+                require((target.getLong("correctionVersion") ?: 0L) == plan.expectedVersion) { "This entry changed on another device. Reload it before editing." }
+                val effectRefs = plan.linkedEffects.map { businessRef.collection(it.collection).document(it.documentId) }
+                val effects = effectRefs.associateWith { tx.get(it) }
+
+                plan.linkedEffects.zip(effectRefs).forEach { (effect, ref) ->
+                    val snap = effects.getValue(ref)
+                    if (effect.operation == CorrectionEffectOperation.UPDATE_EXISTING) {
+                        require(snap.exists() && snap.getString("status") == EntryStatus.POSTED.name) {
+                            "Linked accounting data is incomplete. Reconciliation is required before correction."
+                        }
+                    }
+                }
+
+                val hasUpdatedBy = plan.type.collection !in setOf("inventoryMovements", "cashFlows")
+                val targetUpdate = plan.replacement.toMutableMap()
+                targetUpdate["correctionVersion"] = plan.nextVersion
+                if (hasUpdatedBy) {
+                    targetUpdate["updatedByMemberId"] = operator.id
+                    targetUpdate["updatedByMemberName"] = operator.name
+                }
+                targetUpdate["updatedAt"] = FieldValue.serverTimestamp()
+                tx.update(targetRef, targetUpdate)
+
+                val writtenRelatedIds = mutableListOf(plan.transactionId)
+                plan.linkedEffects.zip(effectRefs).forEach { (effect, ref) ->
+                    val snap = effects.getValue(ref)
+                    val effectHasUpdatedBy = effect.collection !in setOf("inventoryMovements", "cashFlows")
+                    when (effect.operation) {
+                        CorrectionEffectOperation.UPSERT -> {
+                            if (snap.exists()) {
+                                val update = effect.replacement.toMutableMap()
+                                update["status"] = EntryStatus.POSTED.name
+                                if (effectHasUpdatedBy) {
+                                    update["reversalReason"] = ""
+                                    update["updatedByMemberId"] = operator.id
+                                    update["updatedByMemberName"] = operator.name
+                                }
+                                update["rootTransactionId"] = plan.transactionId
+                                update["sourceEffectId"] = ref.id
+                                update["correctionId"] = plan.correctionId
+                                update["correctionVersion"] = plan.nextVersion
+                                update["updatedAt"] = FieldValue.serverTimestamp()
+                                tx.update(ref, update)
+                            } else {
+                                val createData = auditBaseMap(business, uid, operator, deviceId)
+                                createData.putAll(effect.replacement)
+                                createData["status"] = EntryStatus.POSTED.name
+                                if (effectHasUpdatedBy) {
+                                    createData["reversalReason"] = ""
+                                    createData["updatedByMemberId"] = operator.id
+                                    createData["updatedByMemberName"] = operator.name
+                                }
+                                createData["rootTransactionId"] = plan.transactionId
+                                createData["sourceEffectId"] = ref.id
+                                createData["correctionId"] = plan.correctionId
+                                createData["correctionVersion"] = plan.nextVersion
+                                tx.set(ref, createData)
+                            }
+                            writtenRelatedIds += ref.id
+                        }
+                        CorrectionEffectOperation.REVERSE -> {
+                            if (snap.exists() && snap.getString("status") == EntryStatus.POSTED.name) {
+                                val rev = mutableMapOf<String, Any>(
+                                    "status" to EntryStatus.REVERSED.name,
+                                    "rootTransactionId" to plan.transactionId,
+                                    "sourceEffectId" to ref.id,
+                                    "correctionId" to plan.correctionId,
+                                    "correctionVersion" to plan.nextVersion,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                                if (effectHasUpdatedBy) {
+                                    rev["reversalReason"] = "Parent ${plan.type.collection} edited: ${plan.reason.trim()}".take(300)
+                                    rev["updatedByMemberId"] = operator.id
+                                    rev["updatedByMemberName"] = operator.name
+                                }
+                                tx.update(ref, rev)
+                                writtenRelatedIds += ref.id
+                            }
+                        }
+                        CorrectionEffectOperation.UPDATE_EXISTING -> {
+                            val update = effect.replacement.toMutableMap()
+                            if (effectHasUpdatedBy) {
+                                update["updatedByMemberId"] = operator.id
+                                update["updatedByMemberName"] = operator.name
+                            }
+                            update["rootTransactionId"] = plan.transactionId
+                            update["sourceEffectId"] = ref.id
+                            update["correctionId"] = plan.correctionId
+                            update["correctionVersion"] = plan.nextVersion
+                            update["updatedAt"] = FieldValue.serverTimestamp()
+                            tx.update(ref, update)
+                            writtenRelatedIds += ref.id
+                        }
+                    }
+                }
+
+                val before = auditSnapshot(target.data ?: emptyMap())
+                val after = before + CorrectionPlanner.auditSnapshot(plan.replacement) + mapOf("correctionVersion" to plan.nextVersion.toString())
+                val relatedIds = writtenRelatedIds.distinct().take(100)
+                val correction = auditBaseMap(business, uid, operator, deviceId)
+                correction.putAll(mapOf(
+                    "entityType" to plan.type.collection, "entityId" to plan.transactionId,
+                    "expectedVersion" to plan.expectedVersion, "appliedVersion" to plan.nextVersion,
+                    "requestHash" to plan.requestHash, "relatedTransactionIds" to relatedIds,
+                    "originalSnapshot" to before, "correctedSnapshot" to after, "reason" to plan.reason.trim().take(300)
+                ))
+                tx.set(correctionRef, correction)
+
+                val log = auditBaseMap(business, uid, operator, deviceId)
+                log.putAll(mapOf(
+                    "action" to "CORRECT_ENTRY", "entityType" to plan.type.collection, "entityId" to plan.transactionId,
+                    "summary" to "Corrected ${plan.type.collection}/${plan.transactionId} (v${plan.nextVersion})".take(300),
+                    "reason" to plan.reason.trim().take(300), "originalSnapshot" to before,
+                    "correctedSnapshot" to after, "relatedTransactionIds" to relatedIds
+                ))
+                tx.set(businessRef.collection("auditLogs").document("log_${plan.correctionId}".take(128)), log)
+                tx.set(
+                    businessRef.collection("syncQueue").document("${plan.type.collection}_${plan.transactionId}_v${plan.nextVersion}".take(120)),
+                    mapOf(
+                        "businessId" to business.id,
+                        "memberUids" to business.memberUids,
+                        "tabName" to "Activity Log",
+                        "entityType" to plan.type.collection,
+                        "entityId" to plan.transactionId,
+                        "syncStatus" to SyncStatus.PENDING.name,
+                        "retryCount" to 0L,
+                        "lastError" to "",
+                        "lastSyncedAtMillis" to 0L,
+                        "payloadSummary" to "Corrected ${plan.type.collection}/${plan.transactionId} v${plan.nextVersion}: ${plan.reason.trim()}".take(2000),
+                        "createdByUid" to uid,
+                        "deviceId" to deviceId,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                CorrectionExecutionResult(plan.correctionId, plan.nextVersion, replayed = false)
+            }.await()
+            Result.success(result)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            try {
+                recordCorrectionDiagnostic(business, plan, operator, deviceId, e.localizedMessage ?: "Correction failed")
+            } catch (_: Exception) {
+                // Diagnostics are best-effort and must never make a failed correction appear successful.
+            }
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun recordCorrectionDiagnostic(
+        business: Business,
+        plan: TransactionCorrectionPlan,
+        operator: MemberProfile,
+        deviceId: String,
+        message: String
+    ) {
+        val uid = businessRepo.requireUserId()
+        val data = auditBaseMap(business, uid, operator, deviceId)
+        data.putAll(mapOf(
+            "correctionId" to plan.correctionId,
+            "entityType" to plan.type.collection,
+            "entityId" to plan.transactionId,
+            "message" to message.take(500)
+        ))
+        val businessRef = db.collection("businesses").document(business.id)
+        val correctionRef = businessRef.collection("transactionCorrections").document(plan.correctionId)
+        val diagnosticRef = businessRef.collection("transactionCorrectionDiagnostics").document("diag_${plan.correctionId}".take(128))
+        db.runTransaction { tx ->
+            // A network timeout can be reported after a committed transaction. Never label that
+            // successful correction as failed; the immutable correction record is authoritative.
+            if (!tx.get(correctionRef).exists()) tx.set(diagnosticRef, data)
+            Unit
+        }.await()
+    }
+
+    suspend fun correctPurchase(
+        business: Business,
+        original: PurchaseRecord,
+        supplier: PartyRecord,
+        dateMillis: Long,
+        billNumber: String,
+        inputUnit: WeightUnit,
+        rateBasis: RateBasis,
+        rateInputPaise: Long,
+        bagCount: Long,
+        calc: PurchaseCalcResult,
+        paidNowPaise: Long,
+        paymentMode: PaymentMode,
+        notes: String,
+        reason: String,
+        operator: MemberProfile,
+        deviceId: String
+    ): Result<CorrectionExecutionResult> {
+        val plan = com.example.domain.TransactionCorrectionAdapters.buildPurchaseCorrection(
+            original = original,
+            supplier = supplier,
+            dateMillis = dateMillis,
+            billNumber = billNumber,
+            inputUnit = inputUnit,
+            rateBasis = rateBasis,
+            rateInputPaise = rateInputPaise,
+            bagCount = bagCount,
+            calc = calc,
+            paidNowPaise = paidNowPaise,
+            paymentMode = paymentMode,
+            notes = notes,
+            reason = reason
+        )
+        return executeCorrection(business, plan, operator, deviceId)
+    }
+
+    suspend fun correctPackedSale(
+        business: Business,
+        original: SaleRecord,
+        retailer: PartyRecord,
+        dateMillis: Long,
+        pricedItemsWithCogs: List<SaleLineItem>,
+        calc: SaleCalcResult,
+        paymentMode: PaymentMode,
+        negativeStockOverride: Boolean,
+        notes: String,
+        existingLinkedMovements: List<InventoryMovementRecord>,
+        reason: String,
+        operator: MemberProfile,
+        deviceId: String
+    ): Result<CorrectionExecutionResult> {
+        val plan = com.example.domain.TransactionCorrectionAdapters.buildPackedSaleCorrection(
+            original = original,
+            retailer = retailer,
+            dateMillis = dateMillis,
+            pricedItemsWithCogs = pricedItemsWithCogs,
+            calc = calc,
+            paymentMode = paymentMode,
+            negativeStockOverride = negativeStockOverride,
+            notes = notes,
+            existingLinkedMovements = existingLinkedMovements,
+            reason = reason
+        )
+        return executeCorrection(business, plan, operator, deviceId)
+    }
+
+    suspend fun correctRawSale(
+        business: Business,
+        original: SaleRecord,
+        retailer: PartyRecord,
+        dateMillis: Long,
+        rawRateBasis: RateBasis,
+        rawRateInputPaise: Long,
+        calc: SaleCalcResult,
+        rawCogsPaise: Long,
+        paymentMode: PaymentMode,
+        negativeStockOverride: Boolean,
+        notes: String,
+        reason: String,
+        operator: MemberProfile,
+        deviceId: String
+    ): Result<CorrectionExecutionResult> {
+        val plan = com.example.domain.TransactionCorrectionAdapters.buildRawSaleCorrection(
+            original = original,
+            retailer = retailer,
+            dateMillis = dateMillis,
+            rawRateBasis = rawRateBasis,
+            rawRateInputPaise = rawRateInputPaise,
+            calc = calc,
+            rawCogsPaise = rawCogsPaise,
+            paymentMode = paymentMode,
+            negativeStockOverride = negativeStockOverride,
+            notes = notes,
+            reason = reason
+        )
+        return executeCorrection(business, plan, operator, deviceId)
+    }
+
+    suspend fun correctExpense(
+        business: Business,
+        original: ExpenseRecord,
+        dateMillis: Long,
+        category: String,
+        costBucket: ExpenseBucket,
+        amountPaise: Long,
+        mode: PaymentMode,
+        description: String,
+        partyId: String,
+        partyName: String,
+        includedInBatchCost: Boolean,
+        existingExpensePayments: List<ExpensePaymentRecord>,
+        paidNowPaise: Long?,
+        paymentDateMillis: Long,
+        paymentReference: String,
+        reason: String,
+        operator: MemberProfile,
+        deviceId: String
+    ): Result<CorrectionExecutionResult> {
+        val plan = com.example.domain.TransactionCorrectionAdapters.buildExpenseCorrection(
+            original = original,
+            dateMillis = dateMillis,
+            category = category,
+            costBucket = costBucket,
+            amountPaise = amountPaise,
+            mode = mode,
+            description = description,
+            partyId = partyId,
+            partyName = partyName,
+            includedInBatchCost = includedInBatchCost,
+            existingExpensePayments = existingExpensePayments,
+            paidNowPaise = paidNowPaise,
+            paymentDateMillis = paymentDateMillis,
+            paymentReference = paymentReference,
+            reason = reason
+        )
+        return executeCorrection(business, plan, operator, deviceId)
+    }
+
+    suspend fun correctPayment(
+        business: Business,
+        original: PaymentRecord,
+        party: PartyRecord,
+        dateMillis: Long,
+        amountPaise: Long,
+        mode: PaymentMode,
+        referenceNumber: String,
+        linkedInvoiceId: String,
+        allocatedAmountPaise: Long,
+        notes: String,
+        reason: String,
+        operator: MemberProfile,
+        deviceId: String
+    ): Result<CorrectionExecutionResult> {
+        val plan = com.example.domain.TransactionCorrectionAdapters.buildPaymentCorrection(
+            original = original,
+            party = party,
+            dateMillis = dateMillis,
+            amountPaise = amountPaise,
+            mode = mode,
+            referenceNumber = referenceNumber,
+            linkedInvoiceId = linkedInvoiceId,
+            allocatedAmountPaise = allocatedAmountPaise,
+            notes = notes,
+            reason = reason
+        )
+        return executeCorrection(business, plan, operator, deviceId)
+    }
+
+    suspend fun correctExpensePayment(
+        business: Business,
+        original: ExpensePaymentRecord,
+        parentExpense: ExpenseRecord,
+        allExpensePayments: List<ExpensePaymentRecord>,
+        amountPaise: Long,
+        paymentDateMillis: Long,
+        mode: PaymentMode,
+        referenceNumber: String,
+        description: String,
+        reason: String,
+        operator: MemberProfile,
+        deviceId: String
+    ): Result<CorrectionExecutionResult> {
+        val plan = com.example.domain.TransactionCorrectionAdapters.buildExpensePaymentCorrection(
+            original = original,
+            parentExpense = parentExpense,
+            allExpensePayments = allExpensePayments,
+            amountPaise = amountPaise,
+            paymentDateMillis = paymentDateMillis,
+            mode = mode,
+            referenceNumber = referenceNumber,
+            description = description,
+            reason = reason
+        )
+        return executeCorrection(business, plan, operator, deviceId)
+    }
+
+    suspend fun correctReturn(
+        business: Business,
+        original: ReturnRecord,
+        party: PartyRecord,
+        linkedRecordId: String,
+        product: ProductRecord?,
+        dateMillis: Long,
+        quantityGrams: Long,
+        packets: Long,
+        amountPaise: Long,
+        returnReason: String,
+        reason: String,
+        operator: MemberProfile,
+        deviceId: String
+    ): Result<CorrectionExecutionResult> {
+        val plan = com.example.domain.TransactionCorrectionAdapters.buildReturnCorrection(
+            original = original,
+            party = party,
+            linkedRecordId = linkedRecordId,
+            product = product,
+            dateMillis = dateMillis,
+            quantityGrams = quantityGrams,
+            packets = packets,
+            amountPaise = amountPaise,
+            returnReason = returnReason,
+            reason = reason
+        )
+        return executeCorrection(business, plan, operator, deviceId)
+    }
+
+    suspend fun correctStockAdjustment(
+        business: Business,
+        original: InventoryMovementRecord,
+        stockType: StockType,
+        product: ProductRecord?,
+        dateMillis: Long,
+        quantityGramsDelta: Long,
+        packetsDelta: Long,
+        costPaise: Long,
+        adjustmentReason: String,
+        reason: String,
+        operator: MemberProfile,
+        deviceId: String
+    ): Result<CorrectionExecutionResult> {
+        val plan = com.example.domain.TransactionCorrectionAdapters.buildStockAdjustmentCorrection(
+            original = original,
+            stockType = stockType,
+            product = product,
+            dateMillis = dateMillis,
+            quantityGramsDelta = quantityGramsDelta,
+            packetsDelta = packetsDelta,
+            costPaise = costPaise,
+            adjustmentReason = adjustmentReason,
+            reason = reason
+        )
+        return executeCorrection(business, plan, operator, deviceId)
+    }
+
+    suspend fun correctCashFlow(
+        business: Business,
+        original: CashFlowRecord,
+        flowType: CashFlowType,
+        account: String,
+        dateMillis: Long,
+        amountPaise: Long,
+        notes: String,
+        reason: String,
+        operator: MemberProfile,
+        deviceId: String
+    ): Result<CorrectionExecutionResult> {
+        val plan = com.example.domain.TransactionCorrectionAdapters.buildCashFlowCorrection(
+            original = original,
+            flowType = flowType,
+            account = account,
+            dateMillis = dateMillis,
+            amountPaise = amountPaise,
+            notes = notes,
+            reason = reason
+        )
+        return executeCorrection(business, plan, operator, deviceId)
+    }
+
+    suspend fun correctPackingBatch(
+        business: Business,
+        original: PackingBatchRecord,
+        dateMillis: Long,
+        rawLotPurchaseId: String,
+        calc: PackingCalcResult,
+        varianceReason: String,
+        notes: String,
+        existingLinkedMovements: List<InventoryMovementRecord>,
+        reason: String,
+        operator: MemberProfile,
+        deviceId: String
+    ): Result<CorrectionExecutionResult> {
+        val plan = com.example.domain.TransactionCorrectionAdapters.buildPackingCorrection(
+            original = original,
+            dateMillis = dateMillis,
+            rawLotPurchaseId = rawLotPurchaseId,
+            calc = calc,
+            varianceReason = varianceReason,
+            notes = notes,
+            existingLinkedMovements = existingLinkedMovements,
+            reason = reason
+        )
+        return executeCorrection(business, plan, operator, deviceId)
+    }
 
     suspend fun recordPurchase(
         business: Business,
@@ -301,6 +820,9 @@ class TransactionRepository(
                     "defectivePackets" to v.defectivePackets,
                     "expectedRawGrams" to v.expectedRawGrams,
                     "packagingCostPaise" to v.packagingCostPaise,
+                    "packagingCostPerPacketPaise" to v.packagingCostPerPacketPaise,
+                    "labourCostPerPacketPaise" to v.labourCostPerPacketPaise,
+                    "labourCostPaise" to v.labourCostPaise,
                     "allocatedRawCostPaise" to v.allocatedRawCostPaise,
                     "allocatedTotalCostPaise" to v.allocatedTotalCostPaise,
                     "costPerPacketPaise" to v.costPerPacketPaise
@@ -575,7 +1097,7 @@ class TransactionRepository(
     }
 
     /**
-     * Records a direct Raw Mungfali Trading Sale (deducts from Raw Stock, computes FIFO/Weighted-Avg Raw COGS,
+     * Records a direct Raw Mungfali Trading Sale (deducts from Raw Stock, computes FIFO Raw COGS,
      * posts to Retailer ledger, and records immediate cash/bank receipt if receivedNowPaise > 0).
      */
     suspend fun recordRawSale(
@@ -1224,7 +1746,8 @@ class TransactionRepository(
         operator: MemberProfile,
         deviceId: String,
         linkedExpensePaymentsToReverse: List<ExpensePaymentRecord> = emptyList(),
-        linkedMovementIdsToReverse: List<String> = emptyList()
+        linkedMovementIdsToReverse: List<String> = emptyList(),
+        remainingExpensePaidAfterDeletePaise: Long? = null
     ): Result<Unit> {
         val path = "businesses/${business.id}/$collectionName/$docId"
         return try {
@@ -1245,6 +1768,15 @@ class TransactionRepository(
                 val target = tx.get(targetRef)
                 require(target.exists()) { "Entry no longer exists." }
                 require(target.getString("status") == EntryStatus.POSTED.name) { "Entry was already deleted." }
+                if (collectionName == "inventoryMovements") {
+                    require(target.getString("movementType") == MovementType.STOCK_ADJUSTMENT.name) {
+                        "Linked inventory movements must be reversed via their parent transaction."
+                    }
+                }
+
+                val parentExpenseId = if (collectionName == "expensePayments") target.getString("expenseId").orEmpty() else ""
+                val parentExpenseRef = if (parentExpenseId.isNotBlank()) bizRef.collection("expenses").document(parentExpenseId) else null
+                val parentExpenseSnap = parentExpenseRef?.let { tx.get(it) }
 
                 val linkedRefs = mutableListOf<com.google.firebase.firestore.DocumentReference>()
                 if (collectionName == "purchases" || collectionName == "sales") {
@@ -1297,6 +1829,28 @@ class TransactionRepository(
                 tx.update(targetRef, targetUpdate)
                 linkedSnapshots.keys.forEach(::reverseLinked)
 
+                if (parentExpenseRef != null && parentExpenseSnap != null && parentExpenseSnap.exists() && parentExpenseSnap.getString("status") == EntryStatus.POSTED.name) {
+                    val expTotal = parentExpenseSnap.getLong("amountPaise") ?: 0L
+                    val deletedAmt = target.getLong("amountPaise") ?: 0L
+                    val newPaid = (remainingExpensePaidAfterDeletePaise ?: maxOf(0L, (parentExpenseSnap.getLong("paidAmountPaise") ?: 0L) - deletedAmt)).coerceIn(0L, expTotal)
+                    val newPayStatus = when {
+                        newPaid >= expTotal && expTotal > 0L -> ExpensePaymentStatus.PAID
+                        newPaid > 0L -> ExpensePaymentStatus.PARTIALLY_PAID
+                        else -> ExpensePaymentStatus.UNPAID
+                    }
+                    tx.update(
+                        parentExpenseRef,
+                        mapOf(
+                            "paidAmountPaise" to newPaid,
+                            "paymentStatus" to newPayStatus.name,
+                            "updatedByMemberId" to operator.id,
+                            "updatedByMemberName" to operator.name,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    relatedIds += parentExpenseId
+                }
+
                 val logId = Formatters.generateId("log")
                 val before = auditSnapshot(target.data ?: emptyMap())
                 val after = before + mapOf("status" to EntryStatus.REVERSED.name, "reversalReason" to cleanReason)
@@ -1315,6 +1869,176 @@ class TransactionRepository(
                     "entityType" to collectionName, "entityId" to docId, "syncStatus" to SyncStatus.PENDING.name,
                     "retryCount" to 0L, "lastError" to "", "lastSyncedAtMillis" to 0L,
                     "payloadSummary" to "Deleted $collectionName/$docId", "createdByUid" to uid, "deviceId" to deviceId,
+                    "createdAt" to FieldValue.serverTimestamp(), "updatedAt" to FieldValue.serverTimestamp()
+                ))
+                Unit
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Owner-only auditable restore: restores a REVERSED entry and its deterministic linked records
+     * back to POSTED, incrementing correctionVersion and writing immutable audit & correction records.
+     */
+    suspend fun restoreEntry(
+        business: Business,
+        collectionName: String,
+        docId: String,
+        reason: String,
+        operator: MemberProfile,
+        deviceId: String,
+        linkedExpensePaymentsToRestore: List<ExpensePaymentRecord> = emptyList(),
+        linkedMovementIdsToRestore: List<String> = emptyList(),
+        restoredExpensePaidPaise: Long? = null
+    ): Result<Unit> {
+        val path = "businesses/${business.id}/$collectionName/$docId"
+        return try {
+            val uid = businessRepo.requireUserId()
+            require(MemberRole.fromRaw(operator.role) == MemberRole.OWNER) { "Only Owner/Admin can restore reversed records." }
+            require(reason.trim().length >= 3) { "Provide a clear restore reason." }
+            val cleanReason = reason.trim().take(300)
+            require(collectionName in setOf("purchases", "sales", "packingBatches", "payments", "expenses", "expensePayments", "returns", "cashFlows", "inventoryMovements")) {
+                "This entry type cannot be restored."
+            }
+
+            val bizRef = db.collection("businesses").document(business.id)
+            val targetRef = bizRef.collection(collectionName).document(docId)
+            val correctionId = Formatters.generateId("cor")
+            val correctionRef = bizRef.collection("transactionCorrections").document(correctionId)
+
+            db.runTransaction { tx ->
+                val target = tx.get(targetRef)
+                require(target.exists()) { "Entry no longer exists." }
+                require(target.getString("status") == EntryStatus.REVERSED.name) { "Only deleted/reversed entries can be restored." }
+                if (collectionName == "inventoryMovements") {
+                    require(target.getString("movementType") == MovementType.STOCK_ADJUSTMENT.name) {
+                        "Linked inventory movements must be restored via their parent transaction."
+                    }
+                }
+
+                val currentVersion = target.getLong("correctionVersion") ?: 0L
+                val nextVersion = currentVersion + 1L
+
+                val parentExpenseId = if (collectionName == "expensePayments") target.getString("expenseId").orEmpty() else ""
+                val parentExpenseRef = if (parentExpenseId.isNotBlank()) bizRef.collection("expenses").document(parentExpenseId) else null
+                val parentExpenseSnap = parentExpenseRef?.let { tx.get(it) }
+
+                val linkedRefs = mutableListOf<com.google.firebase.firestore.DocumentReference>()
+                if (collectionName == "purchases" || collectionName == "sales") {
+                    val payId = if (collectionName == "purchases") "pay_pur_$docId" else "pay_sal_$docId"
+                    linkedRefs += bizRef.collection("payments").document(payId)
+                }
+                if (collectionName == "expenses") {
+                    linkedExpensePaymentsToRestore.filter { EntryStatus.fromRaw(it.status) == EntryStatus.REVERSED }
+                        .forEach { linkedRefs += bizRef.collection("expensePayments").document(it.id) }
+                }
+                if (collectionName != "inventoryMovements") {
+                    linkedMovementIdsToRestore.distinct().forEach { movementId ->
+                        linkedRefs += bizRef.collection("inventoryMovements").document(movementId)
+                    }
+                }
+                val linkedSnapshots = linkedRefs.distinctBy { it.path }.associateWith { tx.get(it) }
+                val relatedIds = mutableListOf(docId)
+
+                val targetUpdate: Map<String, Any> = when (collectionName) {
+                    "cashFlows", "inventoryMovements" -> mapOf(
+                        "status" to EntryStatus.POSTED.name,
+                        "correctionVersion" to nextVersion,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    else -> mapOf(
+                        "status" to EntryStatus.POSTED.name,
+                        "reversalReason" to "",
+                        "correctionVersion" to nextVersion,
+                        "updatedByMemberId" to operator.id,
+                        "updatedByMemberName" to operator.name,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                }
+                tx.update(targetRef, targetUpdate)
+
+                linkedSnapshots.forEach { (ref, snap) ->
+                    if (snap.exists() && snap.getString("status") == EntryStatus.REVERSED.name) {
+                        val update = if (ref.path.contains("/inventoryMovements/")) {
+                            mapOf("status" to EntryStatus.POSTED.name, "updatedAt" to FieldValue.serverTimestamp())
+                        } else {
+                            mapOf(
+                                "status" to EntryStatus.POSTED.name,
+                                "reversalReason" to "",
+                                "updatedByMemberId" to operator.id,
+                                "updatedByMemberName" to operator.name,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        }
+                        tx.update(ref, update)
+                        relatedIds += ref.id
+                    }
+                }
+
+                if (parentExpenseRef != null && parentExpenseSnap != null && parentExpenseSnap.exists() && parentExpenseSnap.getString("status") == EntryStatus.POSTED.name) {
+                    val expTotal = parentExpenseSnap.getLong("amountPaise") ?: 0L
+                    val restoredAmt = target.getLong("amountPaise") ?: 0L
+                    val newPaid = (restoredExpensePaidPaise ?: ((parentExpenseSnap.getLong("paidAmountPaise") ?: 0L) + restoredAmt)).coerceIn(0L, expTotal)
+                    val newPayStatus = when {
+                        newPaid >= expTotal && expTotal > 0L -> ExpensePaymentStatus.PAID
+                        newPaid > 0L -> ExpensePaymentStatus.PARTIALLY_PAID
+                        else -> ExpensePaymentStatus.UNPAID
+                    }
+                    tx.update(
+                        parentExpenseRef,
+                        mapOf(
+                            "paidAmountPaise" to newPaid,
+                            "paymentStatus" to newPayStatus.name,
+                            "updatedByMemberId" to operator.id,
+                            "updatedByMemberName" to operator.name,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    relatedIds += parentExpenseId
+                }
+
+                val before = auditSnapshot(target.data ?: emptyMap())
+                val after = before + mapOf(
+                    "status" to EntryStatus.POSTED.name,
+                    "reversalReason" to "",
+                    "correctionVersion" to nextVersion.toString()
+                )
+                val distinctRelated = relatedIds.distinct().take(100)
+                val correction = auditBaseMap(business, uid, operator, deviceId)
+                correction.putAll(mapOf(
+                    "entityType" to collectionName,
+                    "entityId" to docId,
+                    "expectedVersion" to currentVersion,
+                    "appliedVersion" to nextVersion,
+                    "requestHash" to "restore_${collectionName}_${docId}_v$nextVersion",
+                    "relatedTransactionIds" to distinctRelated,
+                    "originalSnapshot" to before,
+                    "correctedSnapshot" to after,
+                    "reason" to cleanReason
+                ))
+                tx.set(correctionRef, correction)
+
+                val log = auditBaseMap(business, uid, operator, deviceId)
+                log["action"] = "RESTORE_ENTRY"
+                log["entityType"] = collectionName
+                log["entityId"] = docId
+                log["summary"] = "Restored $collectionName/$docId (v$nextVersion) by ${operator.name}".take(300)
+                log["reason"] = cleanReason
+                log["originalSnapshot"] = before
+                log["correctedSnapshot"] = after
+                log["relatedTransactionIds"] = distinctRelated
+                tx.set(bizRef.collection("auditLogs").document("log_$correctionId".take(128)), log)
+                tx.set(bizRef.collection("syncQueue").document("${collectionName}_${docId}_restore_v$nextVersion".take(120)), mapOf(
+                    "businessId" to business.id, "memberUids" to business.memberUids, "tabName" to "Activity Log",
+                    "entityType" to collectionName, "entityId" to docId, "syncStatus" to SyncStatus.PENDING.name,
+                    "retryCount" to 0L, "lastError" to "", "lastSyncedAtMillis" to 0L,
+                    "payloadSummary" to "Restored $collectionName/$docId v$nextVersion", "createdByUid" to uid, "deviceId" to deviceId,
                     "createdAt" to FieldValue.serverTimestamp(), "updatedAt" to FieldValue.serverTimestamp()
                 ))
                 Unit

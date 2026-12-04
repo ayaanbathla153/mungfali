@@ -74,6 +74,18 @@ service cloud.firestore {
         isValidTimestamp(incoming().updatedAt);
     }
 
+    function isCorrectionVersionIncrement() {
+      return incoming().correctionVersion is int &&
+        incoming().correctionVersion == (('correctionVersion' in existing() && existing().correctionVersion is int) ? existing().correctionVersion + 1 : 1);
+    }
+
+    function hasValidEffectLineage() {
+      return incoming().correctionVersion is int && incoming().correctionVersion >= 1 &&
+        isNonEmptyString(incoming().rootTransactionId, 128) &&
+        isNonEmptyString(incoming().sourceEffectId, 128) &&
+        isNonEmptyString(incoming().correctionId, 128);
+    }
+
     // --- VALIDATION BLUEPRINTS ---
 
     function isValidBusiness(data) {
@@ -423,6 +435,29 @@ service cloud.firestore {
         (!('relatedTransactionIds' in data) || data.relatedTransactionIds is list);
     }
 
+    function isValidTransactionCorrection(data, businessId) {
+      return hasValidAuditBase(data, businessId) &&
+        isNonEmptyString(data.entityType, 60) && isNonEmptyString(data.entityId, 128) &&
+        data.expectedVersion is int && data.expectedVersion >= 0 &&
+        data.appliedVersion is int && data.appliedVersion == data.expectedVersion + 1 &&
+        isNonEmptyString(data.requestHash, 128) && isNonEmptyString(data.reason, 300) &&
+        data.relatedTransactionIds is list && data.originalSnapshot is map && data.correctedSnapshot is map;
+    }
+
+    function isValidCorrectionDiagnostic(data, businessId) {
+      return hasValidAuditBase(data, businessId) &&
+        isNonEmptyString(data.correctionId, 128) && isNonEmptyString(data.entityType, 60) &&
+        isNonEmptyString(data.entityId, 128) && isNonEmptyString(data.message, 500);
+    }
+
+    function isValidDashboardPreference(data, businessId, userId) {
+      return data.businessId == businessId &&
+        data.uid == userId &&
+        data.panelOrder is list && data.panelOrder.size() <= 20 &&
+        data.hiddenPanels is list && data.hiddenPanels.size() <= 20 &&
+        isValidTimestamp(data.updatedAt);
+    }
+
     function isValidSyncQueueEvent(data, businessId) {
       return data.businessId == businessId &&
         isValidUidList(data.memberUids, 25) &&
@@ -663,7 +698,13 @@ service cloud.firestore {
             isMemberSyncUpdate() ||
             (existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
               isNonEmptyString(incoming().reversalReason, 300) &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+            (existing().status == 'REVERSED' && incoming().status == 'POSTED' &&
+              isCorrectionVersionIncrement() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+            (existing().status == 'POSTED' && incoming().status == 'POSTED' &&
+              isCorrectionVersionIncrement() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['billNumber', 'supplierId', 'supplierName', 'dateMillis', 'grossGrams', 'deductionGrams', 'acceptedGrams', 'inputUnit', 'rateBasis', 'rateInputPaise', 'ratePerKgPaise', 'bagCount', 'basicAmountPaise', 'additionalCostPaise', 'additionalCostPaidSeparately', 'discountPaise', 'finalAmountPaise', 'landedCostPaise', 'paidNowPaise', 'paymentMode', 'notes', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
           );
 
         allow delete: if false;
@@ -692,7 +733,13 @@ service cloud.firestore {
             isMemberSyncUpdate() ||
             (existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
               isNonEmptyString(incoming().reversalReason, 300) &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+            (existing().status == 'REVERSED' && incoming().status == 'POSTED' &&
+              isCorrectionVersionIncrement() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+            (existing().status == 'POSTED' && incoming().status == 'POSTED' &&
+              isCorrectionVersionIncrement() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['dateMillis', 'rawLotPurchaseId', 'rawConsumedGrams', 'productId', 'productName', 'packetWeightGrams', 'packetsProduced', 'finishedNetGrams', 'wastageGrams', 'rawMaterialCostPaise', 'packagingCostPaise', 'labourCostPaise', 'otherPackingCostPaise', 'totalBatchCostPaise', 'costPerPacketPaise', 'variants', 'expectedRawGrams', 'extraRawUsageGrams', 'recoverableUnusedRawGrams', 'spillageLossGrams', 'otherLossGrams', 'defectivePacketsTotal', 'varianceGrams', 'varianceReason', 'notes', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
           );
 
         allow delete: if false;
@@ -721,7 +768,13 @@ service cloud.firestore {
             isMemberSyncUpdate() ||
             (existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
               isNonEmptyString(incoming().reversalReason, 300) &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+            (existing().status == 'REVERSED' && incoming().status == 'POSTED' &&
+              isCorrectionVersionIncrement() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+            (existing().status == 'POSTED' && incoming().status == 'POSTED' &&
+              isCorrectionVersionIncrement() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['retailerId', 'retailerName', 'dateMillis', 'items', 'rawQuantityGrams', 'rawRateBasis', 'rawRateInputPaise', 'rawRatePerKgPaise', 'totalPackets', 'totalWeightGrams', 'grossAmountPaise', 'discountPaise', 'deliveryChargePaise', 'taxPaise', 'netSaleAmountPaise', 'grandTotalPaise', 'receivedNowPaise', 'paymentMode', 'cogsPaise', 'negativeStockOverride', 'notes', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
           );
 
         allow delete: if false;
@@ -737,7 +790,7 @@ service cloud.firestore {
           isValidPayment(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
           incoming().status == 'POSTED' &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'direction', 'partyId', 'partyName', 'dateMillis', 'amountPaise', 'mode', 'account', 'referenceNumber', 'linkedInvoiceId', 'allocatedAmountPaise', 'notes', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'direction', 'partyId', 'partyName', 'dateMillis', 'amountPaise', 'mode', 'account', 'referenceNumber', 'linkedInvoiceId', 'allocatedAmountPaise', 'notes', 'status', 'reversalReason', 'rootTransactionId', 'sourceEffectId', 'correctionId', 'correctionVersion', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
           isBusinessMember(businessId);
 
         allow update: if isSignedIn() &&
@@ -750,7 +803,15 @@ service cloud.firestore {
             isMemberSyncUpdate() ||
             (existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
               isNonEmptyString(incoming().reversalReason, 300) &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'rootTransactionId', 'sourceEffectId', 'correctionId', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+            (existing().status == 'REVERSED' && incoming().status == 'POSTED' &&
+              isCorrectionVersionIncrement() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+            (existing().status == 'POSTED' && incoming().status == 'POSTED' &&
+              isCorrectionVersionIncrement() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['partyId', 'partyName', 'dateMillis', 'amountPaise', 'mode', 'account', 'referenceNumber', 'linkedInvoiceId', 'allocatedAmountPaise', 'notes', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+            (incoming().status == 'POSTED' && hasValidEffectLineage() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['direction', 'partyId', 'partyName', 'dateMillis', 'amountPaise', 'mode', 'account', 'referenceNumber', 'linkedInvoiceId', 'allocatedAmountPaise', 'notes', 'status', 'reversalReason', 'rootTransactionId', 'sourceEffectId', 'correctionId', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
           );
 
         allow delete: if false;
@@ -778,9 +839,18 @@ service cloud.firestore {
             (isBusinessAdmin(businessId) && isMemberSyncUpdate()) ||
             (isBusinessMember(businessId) && existing().status == 'POSTED' && incoming().status == 'POSTED' &&
               incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'paidAmountPaise', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+            (isBusinessAdmin(businessId) && existing().status == 'POSTED' && incoming().status == 'POSTED' &&
+              hasValidEffectLineage() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'paidAmountPaise', 'rootTransactionId', 'sourceEffectId', 'correctionId', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
             (isBusinessAdmin(businessId) && existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
               isNonEmptyString(incoming().reversalReason, 300) &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+            (isBusinessAdmin(businessId) && existing().status == 'REVERSED' && incoming().status == 'POSTED' &&
+              isCorrectionVersionIncrement() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+            (isBusinessAdmin(businessId) && existing().status == 'POSTED' && incoming().status == 'POSTED' &&
+              isCorrectionVersionIncrement() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['dateMillis', 'category', 'costBucket', 'amountPaise', 'mode', 'description', 'partyId', 'partyName', 'includedInBatchCost', 'paymentStatus', 'paidAmountPaise', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
           );
 
         allow delete: if false;
@@ -796,7 +866,7 @@ service cloud.firestore {
           isValidExpensePayment(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
           incoming().status == 'POSTED' &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'expenseId', 'expenseCategory', 'partyId', 'partyName', 'dateMillis', 'amountPaise', 'mode', 'account', 'referenceNumber', 'description', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'expenseId', 'expenseCategory', 'partyId', 'partyName', 'dateMillis', 'amountPaise', 'mode', 'account', 'referenceNumber', 'description', 'status', 'reversalReason', 'rootTransactionId', 'sourceEffectId', 'correctionId', 'correctionVersion', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
           isBusinessMember(businessId);
 
         allow update: if isSignedIn() &&
@@ -809,7 +879,15 @@ service cloud.firestore {
             isMemberSyncUpdate() ||
             (existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
               isNonEmptyString(incoming().reversalReason, 300) &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'rootTransactionId', 'sourceEffectId', 'correctionId', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+            (existing().status == 'REVERSED' && incoming().status == 'POSTED' &&
+              isCorrectionVersionIncrement() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+            (existing().status == 'POSTED' && incoming().status == 'POSTED' &&
+              isCorrectionVersionIncrement() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['dateMillis', 'amountPaise', 'mode', 'account', 'referenceNumber', 'description', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+            (incoming().status == 'POSTED' && hasValidEffectLineage() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['expenseId', 'expenseCategory', 'partyId', 'partyName', 'dateMillis', 'amountPaise', 'mode', 'account', 'referenceNumber', 'description', 'status', 'reversalReason', 'rootTransactionId', 'sourceEffectId', 'correctionId', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
           );
 
         allow delete: if false;
@@ -824,7 +902,7 @@ service cloud.firestore {
           isValidId(movementId) &&
           isValidInventoryMovement(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'dateMillis', 'stockType', 'movementType', 'productId', 'productName', 'quantityGramsDelta', 'packetsDelta', 'costPaise', 'linkedRecordId', 'reason', 'status', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'dateMillis', 'stockType', 'movementType', 'productId', 'productName', 'quantityGramsDelta', 'packetsDelta', 'costPaise', 'linkedRecordId', 'reason', 'status', 'rootTransactionId', 'sourceEffectId', 'correctionId', 'correctionVersion', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
           isBusinessMember(businessId);
 
         allow update: if isSignedIn() &&
@@ -835,7 +913,18 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           isBusinessAdmin(businessId) && (
             isMemberSyncUpdate() ||
-            (incoming().status == 'REVERSED' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+            (incoming().status == 'REVERSED' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rootTransactionId', 'sourceEffectId', 'correctionId', 'correctionVersion', 'updatedAt'])) ||
+            (existing().status == 'REVERSED' && incoming().status == 'POSTED' &&
+              isCorrectionVersionIncrement() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'correctionVersion', 'updatedAt'])) ||
+            (existing().status == 'REVERSED' && incoming().status == 'POSTED' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+            (existing().status == 'POSTED' && incoming().status == 'POSTED' &&
+              existing().movementType == 'STOCK_ADJUSTMENT' &&
+              isCorrectionVersionIncrement() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['dateMillis', 'stockType', 'productId', 'productName', 'quantityGramsDelta', 'packetsDelta', 'costPaise', 'reason', 'correctionVersion', 'updatedAt'])) ||
+            (incoming().status == 'POSTED' && hasValidEffectLineage() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['dateMillis', 'stockType', 'movementType', 'productId', 'productName', 'quantityGramsDelta', 'packetsDelta', 'costPaise', 'linkedRecordId', 'reason', 'status', 'rootTransactionId', 'sourceEffectId', 'correctionId', 'correctionVersion', 'updatedAt']))
           );
 
         allow delete: if false;
@@ -864,7 +953,13 @@ service cloud.firestore {
             isMemberSyncUpdate() ||
             (existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
               isNonEmptyString(incoming().reversalReason, 300) &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedAt']))
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+            (existing().status == 'REVERSED' && incoming().status == 'POSTED' &&
+              isCorrectionVersionIncrement() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+            (existing().status == 'POSTED' && incoming().status == 'POSTED' &&
+              isCorrectionVersionIncrement() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['partyId', 'partyName', 'linkedRecordId', 'productId', 'productName', 'dateMillis', 'quantityGrams', 'packets', 'amountPaise', 'reason', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
           );
 
         allow delete: if false;
@@ -892,7 +987,13 @@ service cloud.firestore {
           isBusinessAdmin(businessId) && (
             isMemberSyncUpdate() ||
             (existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+            (existing().status == 'REVERSED' && incoming().status == 'POSTED' &&
+              isCorrectionVersionIncrement() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'correctionVersion', 'updatedAt'])) ||
+            (existing().status == 'POSTED' && incoming().status == 'POSTED' &&
+              isCorrectionVersionIncrement() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['flowType', 'account', 'dateMillis', 'amountPaise', 'notes', 'correctionVersion', 'updatedAt']))
           );
 
         allow delete: if false;
@@ -970,6 +1071,40 @@ service cloud.firestore {
           isMemberSyncUpdate();
 
         allow delete: if false;
+      }
+
+      // Successful corrections are immutable evidence. Failed-attempt diagnostics live separately.
+      match /transactionCorrections/{correctionId} {
+        allow get, list: if isSignedIn() && isValidId(correctionId) && request.auth.uid in existing().memberUids;
+        allow create: if isSignedIn() && isValidId(correctionId) && isBusinessAdmin(businessId) &&
+          incoming().createdByUid == request.auth.uid && isValidTransactionCorrection(incoming(), businessId) &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'entityType', 'entityId', 'expectedVersion', 'appliedVersion', 'requestHash', 'relatedTransactionIds', 'originalSnapshot', 'correctedSnapshot', 'reason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']);
+        allow update, delete: if false;
+      }
+
+      match /transactionCorrectionDiagnostics/{diagnosticId} {
+        allow get, list: if isSignedIn() && isValidId(diagnosticId) && request.auth.uid in existing().memberUids;
+        allow create: if isSignedIn() && isValidId(diagnosticId) && isBusinessAdmin(businessId) &&
+          incoming().createdByUid == request.auth.uid && isValidCorrectionDiagnostic(incoming(), businessId) &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'correctionId', 'entityType', 'entityId', 'message', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']);
+        allow update, delete: if false;
+      }
+
+      // --- DASHBOARD PREFERENCES (Per-user, per-business) ---
+      match /dashboardPreferences/{userId} {
+        allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId && isBusinessMember(businessId);
+        allow list: if false;
+        allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId &&
+          isBusinessMember(businessId) &&
+          isValidDashboardPreference(incoming(), businessId, userId) &&
+          incoming().keys().hasOnly(['businessId', 'uid', 'panelOrder', 'hiddenPanels', 'updatedAt']);
+        allow update: if isSignedIn() && isValidId(userId) && request.auth.uid == userId &&
+          isBusinessMember(businessId) &&
+          isValidDashboardPreference(incoming(), businessId, userId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().uid == existing().uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['panelOrder', 'hiddenPanels', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId && isBusinessMember(businessId);
       }
 
       // --- SYNC QUEUE (Google Sheets Mirror) ---

@@ -21,7 +21,7 @@ internal data class FinishedLotLayer(
 )
 
 /**
- * Chronological FIFO & Weighted-Average inventory costing engine for both Raw Mungfali
+ * Chronological FIFO inventory costing engine for both Raw Mungfali
  * (shared across packing consumption and direct raw sales) and Finished Packets (including
  * multi-variant smart packing batches).
  */
@@ -117,14 +117,14 @@ internal object InventoryCostingEngine {
                 is RawEvent.AdjustmentIn -> {
                     val unitCost = if (ev.totalCostPaise > 0L) {
                         BigDecimal(ev.totalCostPaise).divide(BigDecimal(ev.grams), 6, RoundingMode.HALF_UP)
-                    } else weightedAvgRawCostPerGram(layers)
+                    } else remainingLayersAvgCostPerGram(layers)
                     layers.add(RawLotLayer(ev.lotId, ev.dateMillis, ev.grams, unitCost))
                 }
                 is RawEvent.RawSaleReturnIn -> {
                     val linked = rawSalesById[ev.linkedSaleId]
                     val unitCost = if (linked != null && linked.rawQuantityGrams > 0L && linked.cogsPaise > 0L) {
                         BigDecimal(linked.cogsPaise).divide(BigDecimal(linked.rawQuantityGrams), 6, RoundingMode.HALF_UP)
-                    } else weightedAvgRawCostPerGram(layers)
+                    } else remainingLayersAvgCostPerGram(layers)
                     layers.add(RawLotLayer(ev.lotId, ev.dateMillis, ev.grams, unitCost))
                 }
                 is RawEvent.Outflow -> {
@@ -135,7 +135,7 @@ internal object InventoryCostingEngine {
         return layers
     }
 
-    fun weightedAvgRawCostPerGram(layers: List<RawLotLayer>): BigDecimal {
+    fun remainingLayersAvgCostPerGram(layers: List<RawLotLayer>): BigDecimal {
         val totalGrams = layers.sumOf { maxOf(0L, it.remainingGrams) }
         if (totalGrams <= 0L) return BigDecimal.ZERO
         var totalCost = BigDecimal.ZERO
@@ -150,23 +150,10 @@ internal object InventoryCostingEngine {
     fun consumeRawCost(
         layers: MutableList<RawLotLayer>,
         consumeGrams: Long,
-        method: CostingMethod,
+        @Suppress("UNUSED_PARAMETER") method: CostingMethod,
         preferredLotId: String?
     ): Long {
         if (consumeGrams <= 0L || layers.isEmpty()) return 0L
-        if (method == CostingMethod.WEIGHTED_AVG && preferredLotId.isNullOrBlank()) {
-            val avg = weightedAvgRawCostPerGram(layers)
-            // Also deduct physical grams from layers proportionally/FIFO so remainingGrams stays accurate
-            var rem = consumeGrams
-            for (l in layers) {
-                if (rem <= 0L) break
-                if (l.remainingGrams <= 0L) continue
-                val take = minOf(rem, l.remainingGrams)
-                l.remainingGrams -= take
-                rem -= take
-            }
-            return avg.multiply(BigDecimal(consumeGrams)).setScale(0, RoundingMode.HALF_UP).longValueExact()
-        }
         return consumeRawFromLayersFifo(layers, consumeGrams, preferredLotId)
     }
 
@@ -177,7 +164,7 @@ internal object InventoryCostingEngine {
     ): Long {
         var remaining = consumeGrams
         var totalCost = BigDecimal.ZERO
-        val fallbackAvg = weightedAvgRawCostPerGram(layers)
+        val fallbackAvg = remainingLayersAvgCostPerGram(layers)
 
         if (!preferredLotId.isNullOrBlank()) {
             val lot = layers.firstOrNull { it.lotId == preferredLotId && it.remainingGrams > 0L }
@@ -302,11 +289,11 @@ internal object InventoryCostingEngine {
                 is FinishedEvent.AdjustmentIn -> {
                     val unitCost = if (ev.totalCostPaise > 0L) {
                         BigDecimal(ev.totalCostPaise).divide(BigDecimal(ev.packets), 4, RoundingMode.HALF_UP)
-                    } else weightedAvgFinishedCostPerPacket(list)
+                    } else remainingLayersAvgCostPerPacket(list)
                     list.add(FinishedLotLayer(ev.id, ev.productId, ev.dateMillis, ev.packets, unitCost))
                 }
                 is FinishedEvent.SaleReturnIn -> {
-                    val avg = weightedAvgFinishedCostPerPacket(list)
+                    val avg = remainingLayersAvgCostPerPacket(list)
                     list.add(FinishedLotLayer(ev.id, ev.productId, ev.dateMillis, ev.packets, avg))
                 }
                 is FinishedEvent.Outflow -> {
@@ -317,7 +304,7 @@ internal object InventoryCostingEngine {
         return map
     }
 
-    fun weightedAvgFinishedCostPerPacket(layers: List<FinishedLotLayer>): BigDecimal {
+    fun remainingLayersAvgCostPerPacket(layers: List<FinishedLotLayer>): BigDecimal {
         val totalPackets = layers.sumOf { maxOf(0L, it.remainingPackets) }
         if (totalPackets <= 0L) return BigDecimal.ZERO
         var totalCost = BigDecimal.ZERO
@@ -332,24 +319,12 @@ internal object InventoryCostingEngine {
     fun consumeFinishedCost(
         layers: MutableList<FinishedLotLayer>,
         packets: Long,
-        method: CostingMethod
+        @Suppress("UNUSED_PARAMETER") method: CostingMethod
     ): Long {
         if (packets <= 0L || layers.isEmpty()) return 0L
-        if (method == CostingMethod.WEIGHTED_AVG) {
-            val avg = weightedAvgFinishedCostPerPacket(layers)
-            var rem = packets
-            for (l in layers) {
-                if (rem <= 0L) break
-                if (l.remainingPackets <= 0L) continue
-                val take = minOf(rem, l.remainingPackets)
-                l.remainingPackets -= take
-                rem -= take
-            }
-            return avg.multiply(BigDecimal(packets)).setScale(0, RoundingMode.HALF_UP).longValueExact()
-        }
         var rem = packets
         var totalCost = BigDecimal.ZERO
-        val fallbackAvg = weightedAvgFinishedCostPerPacket(layers)
+        val fallbackAvg = remainingLayersAvgCostPerPacket(layers)
         for (l in layers) {
             if (rem <= 0L) break
             if (l.remainingPackets <= 0L) continue

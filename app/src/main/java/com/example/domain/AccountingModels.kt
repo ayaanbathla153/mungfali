@@ -21,7 +21,9 @@ data class PackingVariantInput(
     val product: ProductRecord,
     val packetsProduced: Long,
     val defectivePackets: Long = 0L,
-    val packagingCostOverridePaise: Long? = null
+    val packagingCostOverridePaise: Long? = null,
+    val packagingCostPerPacketPaise: Long? = null,
+    val labourCostPerPacketPaise: Long = 0L
 )
 
 data class PackingCalcResult(

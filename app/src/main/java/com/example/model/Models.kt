@@ -21,7 +21,7 @@ enum class RateBasis {
 }
 
 enum class CostingMethod {
-    FIFO, WEIGHTED_AVG;
+    FIFO;
     companion object {
         fun fromRaw(raw: String?): CostingMethod = entries.firstOrNull { it.name == raw } ?: FIFO
     }
@@ -333,6 +333,7 @@ data class PurchaseRecord(
     val notes: String = "",
     val status: String = EntryStatus.POSTED.name,
     val reversalReason: String = "",
+    val correctionVersion: Long = 0L,
     val createdByUid: String = "",
     val createdByMemberId: String = "",
     val createdByMemberName: String = "",
@@ -356,6 +357,9 @@ data class PackingVariantLine(
     val defectivePackets: Long = 0L,
     val expectedRawGrams: Long = 0L,
     val packagingCostPaise: Long = 0L,
+    val packagingCostPerPacketPaise: Long = 0L,
+    val labourCostPerPacketPaise: Long = 0L,
+    val labourCostPaise: Long = 0L,
     val allocatedRawCostPaise: Long = 0L,
     val allocatedTotalCostPaise: Long = 0L,
     val costPerPacketPaise: Long = 0L
@@ -397,6 +401,7 @@ data class PackingBatchRecord(
     val notes: String = "",
     val status: String = EntryStatus.POSTED.name,
     val reversalReason: String = "",
+    val correctionVersion: Long = 0L,
     val createdByUid: String = "",
     val createdByMemberId: String = "",
     val createdByMemberName: String = "",
@@ -474,6 +479,7 @@ data class SaleRecord(
     val notes: String = "",
     val status: String = EntryStatus.POSTED.name,
     val reversalReason: String = "",
+    val correctionVersion: Long = 0L,
     val createdByUid: String = "",
     val createdByMemberId: String = "",
     val createdByMemberName: String = "",
@@ -503,6 +509,7 @@ data class PaymentRecord(
     val notes: String = "",
     val status: String = EntryStatus.POSTED.name,
     val reversalReason: String = "",
+    val correctionVersion: Long = 0L,
     val createdByUid: String = "",
     val createdByMemberId: String = "",
     val createdByMemberName: String = "",
@@ -538,6 +545,7 @@ data class ExpenseRecord(
     val paidAmountPaise: Long = 0L,
     val status: String = EntryStatus.POSTED.name,
     val reversalReason: String = "",
+    val correctionVersion: Long = 0L,
     val createdByUid: String = "",
     val createdByMemberId: String = "",
     val createdByMemberName: String = "",
@@ -570,6 +578,7 @@ data class ExpensePaymentRecord(
     val description: String = "",
     val status: String = EntryStatus.POSTED.name,
     val reversalReason: String = "",
+    val correctionVersion: Long = 0L,
     val createdByUid: String = "",
     val createdByMemberId: String = "",
     val createdByMemberName: String = "",
@@ -601,6 +610,7 @@ data class InventoryMovementRecord(
     val linkedRecordId: String = "",
     val reason: String = "",
     val status: String = EntryStatus.POSTED.name,
+    val correctionVersion: Long = 0L,
     val createdByUid: String = "",
     val createdByMemberId: String = "",
     val createdByMemberName: String = "",
@@ -628,6 +638,7 @@ data class ReturnRecord(
     val reason: String = "",
     val status: String = EntryStatus.POSTED.name,
     val reversalReason: String = "",
+    val correctionVersion: Long = 0L,
     val createdByUid: String = "",
     val createdByMemberId: String = "",
     val createdByMemberName: String = "",
@@ -648,6 +659,7 @@ data class CashFlowRecord(
     val amountPaise: Long = 0L,
     val notes: String = "",
     val status: String = EntryStatus.POSTED.name,
+    val correctionVersion: Long = 0L,
     val createdByUid: String = "",
     val createdByMemberId: String = "",
     val createdByMemberName: String = "",
@@ -724,6 +736,58 @@ data class AuditLogRecord(
     val createdByMemberName: String = "",
     val deviceId: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class TransactionCorrectionRecord(
+    @DocumentId val id: String = "",
+    val businessId: String = "",
+    val memberUids: List<String> = emptyList(),
+    val entityType: String = "",
+    val entityId: String = "",
+    val expectedVersion: Long = 0L,
+    val appliedVersion: Long = 0L,
+    val requestHash: String = "",
+    val relatedTransactionIds: List<String> = emptyList(),
+    val originalSnapshot: Map<String, String> = emptyMap(),
+    val correctedSnapshot: Map<String, String> = emptyMap(),
+    val reason: String = "",
+    val createdByUid: String = "",
+    val createdByMemberId: String = "",
+    val createdByMemberName: String = "",
+    val deviceId: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class TransactionCorrectionDiagnostic(
+    @DocumentId val id: String = "",
+    val businessId: String = "",
+    val memberUids: List<String> = emptyList(),
+    val correctionId: String = "",
+    val entityType: String = "",
+    val entityId: String = "",
+    val message: String = "",
+    val createdByUid: String = "",
+    val createdByMemberId: String = "",
+    val createdByMemberName: String = "",
+    val deviceId: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class DashboardPreferenceRecord(
+    @DocumentId val id: String = "",
+    val businessId: String = "",
+    val uid: String = "",
+    val panelOrder: List<String> = emptyList(),
+    val hiddenPanels: List<String> = emptyList(),
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 

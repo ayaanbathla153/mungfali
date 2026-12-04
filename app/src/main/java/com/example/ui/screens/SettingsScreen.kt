@@ -43,6 +43,7 @@ fun SettingsScreen(
     cashBankEstimate: CashBankEstimate,
     themeMode: AppThemeMode,
     onChangeThemeMode: (AppThemeMode) -> Unit,
+    onCustomizeDashboard: () -> Unit = {},
     isOwner: Boolean,
     isBusy: Boolean,
     onUpdateSettings: (Map<String, Any>, String) -> Unit,
@@ -149,6 +150,15 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f)
                         )
                     }
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = onCustomizeDashboard,
+                        modifier = Modifier.fillMaxWidth().testTag("settings_customize_dashboard_button")
+                    ) {
+                        Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Customize Dashboard Panels")
+                    }
                 }
             }
 
@@ -183,16 +193,7 @@ fun SettingsScreen(
                         }
                     }
                     Spacer(Modifier.height(6.dp))
-                    Text("Inventory Valuation Method", style = MaterialTheme.typography.labelMedium, color = cs.onSurface)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CostingMethod.entries.forEach { method ->
-                            FilterChip(
-                                selected = CostingMethod.fromRaw(biz.costingMethod) == method,
-                                onClick = { if (isOwner) onUpdateSettings(mapOf("costingMethod" to method.name), "Valuation set to ${method.name}") },
-                                label = { Text(method.name) }
-                            )
-                        }
-                    }
+                    Text("Inventory Valuation Method: FIFO (First-In, First-Out)", style = MaterialTheme.typography.labelMedium, color = cs.onSurface)
                 }
             }
 

@@ -18,6 +18,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.domain.DashboardPanelConfig
+import com.example.domain.DashboardPanelId
+import com.example.domain.DashboardPreferenceManager
 import com.example.domain.Formatters
 import com.example.domain.HomeDashboardMetrics
 import com.example.i18n.AppStrings
@@ -32,6 +35,8 @@ fun HomeScreen(
     metrics: HomeDashboardMetrics,
     recentActivity: List<RecentActivityItem>,
     canWrite: Boolean,
+    dashboardPanels: List<DashboardPanelConfig> = DashboardPreferenceManager.DEFAULT_PANELS,
+    onOpenCustomizeDashboard: () -> Unit = {},
     onAddPurchase: () -> Unit,
     onAddSale: () -> Unit,
     onAddPacking: () -> Unit,
@@ -45,243 +50,305 @@ fun HomeScreen(
     onOpenReportsTab: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val visiblePanels = dashboardPanels.filter { it.enabled }
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .padding(horizontal = 14.dp),
-        contentPadding = PaddingValues(top = 12.dp, bottom = 90.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 90.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Legacy Expense Review Alert Banner (when pre-overhaul expenses need payment confirmation)
-        if (metrics.legacyUnreviewedExpenseCount > 0) {
-            item {
-                KhataCard(
-                    modifier = Modifier.fillMaxWidth().testTag("legacy_expense_review_banner"),
-                    containerColor = RoastedAmberLight,
-                    onClick = onOpenUnpaidExpenses
+        item(key = "home_customize_bar") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = onOpenCustomizeDashboard,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.testTag("home_customize_dashboard_button")
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Customize", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+
+        if (visiblePanels.isEmpty()) {
+            item(key = "home_all_hidden") {
+                KhataCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Warning, contentDescription = null, tint = RoastedAmber)
-                            Spacer(Modifier.width(8.dp))
-                            Column {
-                                Text(
-                                    "${metrics.legacyUnreviewedExpenseCount} Legacy Expense(s) Need Review",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
+                        Text(
+                            "All dashboard panels are hidden.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(onClick = onOpenCustomizeDashboard) {
+                            Text("Customize Dashboard")
+                        }
+                    }
+                }
+            }
+        }
+
+        visiblePanels.forEach { panel ->
+            when (panel.id) {
+                DashboardPanelId.LEGACY_REVIEW_BANNER -> {
+                    if (metrics.legacyUnreviewedExpenseCount > 0) {
+                        item(key = "panel_legacy_review") {
+                            KhataCard(
+                                modifier = Modifier.fillMaxWidth().testTag("legacy_expense_review_banner"),
+                                containerColor = RoastedAmberLight,
+                                onClick = onOpenUnpaidExpenses
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.Warning, contentDescription = null, tint = RoastedAmber)
+                                        Spacer(Modifier.width(8.dp))
+                                        Column {
+                                            Text(
+                                                "${metrics.legacyUnreviewedExpenseCount} Legacy Expense(s) Need Review",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                "Confirm paid or unpaid for accurate Cash & Bank balances",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    TextButton(onClick = onOpenUnpaidExpenses) {
+                                        Text("Review")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                DashboardPanelId.QUICK_ACTIONS -> {
+                    item(key = "panel_quick_actions") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                BigActionButton(
+                                    label = strings.addPurchase,
+                                    icon = Icons.Default.AddShoppingCart,
+                                    containerColor = HarvestGreen,
+                                    contentColor = Color.White,
+                                    testTag = "home_add_purchase_button",
+                                    enabled = canWrite,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onAddPurchase
                                 )
+                                BigActionButton(
+                                    label = strings.addSale,
+                                    icon = Icons.Default.PointOfSale,
+                                    containerColor = RoastedAmber,
+                                    contentColor = Color.White,
+                                    testTag = "home_add_sale_button",
+                                    enabled = canWrite,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onAddSale
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                BigActionButton(
+                                    label = strings.addPacking,
+                                    icon = Icons.Default.Inventory2,
+                                    containerColor = SlateTeal,
+                                    contentColor = Color.White,
+                                    testTag = "home_add_packing_button",
+                                    enabled = canWrite,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onAddPacking
+                                )
+                                BigActionButton(
+                                    label = strings.addPayment,
+                                    icon = Icons.Default.CurrencyRupee,
+                                    containerColor = HarvestGreenDark,
+                                    contentColor = Color.White,
+                                    testTag = "home_add_payment_button",
+                                    enabled = canWrite,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onAddPayment
+                                )
+                            }
+                            BigActionButton(
+                                label = strings.addExpense,
+                                icon = Icons.Default.ReceiptLong,
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                testTag = "home_add_expense_button",
+                                enabled = canWrite,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = onAddExpense
+                            )
+                        }
+                    }
+                }
+
+                DashboardPanelId.CASH_BANK_KPI -> {
+                    item(key = "panel_cash_bank_kpi") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            KpiTile(
+                                label = "Cash in Hand",
+                                value = Formatters.formatRupees(metrics.cashBalancePaise),
+                                subValue = if (metrics.totalUnpaidExpensesPaise > 0L) "Unpaid Exp: ${Formatters.formatRupees(metrics.totalUnpaidExpensesPaise)}" else "Live drawer balance",
+                                accent = if (metrics.cashBalancePaise >= 0L) HarvestGreen else TerracottaRed,
+                                modifier = Modifier.weight(1f),
+                                onClick = onOpenReportsTab
+                            )
+                            KpiTile(
+                                label = "Bank Balance",
+                                value = Formatters.formatRupees(metrics.bankBalancePaise),
+                                subValue = "UPI • Bank • Cheque",
+                                accent = if (metrics.bankBalancePaise >= 0L) SlateTeal else TerracottaRed,
+                                modifier = Modifier.weight(1f),
+                                onClick = onOpenReportsTab
+                            )
+                        }
+                    }
+                }
+
+                DashboardPanelId.TODAY_ACTIVITY_KPI -> {
+                    item(key = "panel_today_activity_kpi") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            KpiTile(
+                                label = strings.todaySales,
+                                value = Formatters.formatRupees(metrics.todaySalesPaise),
+                                subValue = if (metrics.todayRawSalesPaise > 0L) {
+                                    "Raw ${Formatters.formatRupees(metrics.todayRawSalesPaise)} • Pack ${Formatters.formatRupees(metrics.todayPackedSalesPaise)}"
+                                } else null,
+                                accent = HarvestGreen,
+                                modifier = Modifier.weight(1f),
+                                onClick = onOpenEntriesTab
+                            )
+                            KpiTile(
+                                label = strings.todayPurchases,
+                                value = Formatters.formatRupees(metrics.todayPurchasesPaise),
+                                accent = RoastedAmber,
+                                modifier = Modifier.weight(1f),
+                                onClick = onOpenEntriesTab
+                            )
+                        }
+                    }
+                }
+
+                DashboardPanelId.PARTY_BALANCES_KPI -> {
+                    item(key = "panel_party_balances_kpi") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            KpiTile(
+                                label = strings.pendingFromRetailers,
+                                value = Formatters.formatRupees(metrics.totalReceivableFromRetailersPaise),
+                                accent = SlateTeal,
+                                modifier = Modifier.weight(1f),
+                                onClick = onOpenPartiesTab
+                            )
+                            KpiTile(
+                                label = strings.payableToSuppliers,
+                                value = Formatters.formatRupees(metrics.totalPayableToSuppliersPaise),
+                                subValue = if (metrics.totalUnpaidExpensesPaise > 0L) "+ ${Formatters.formatRupees(metrics.totalUnpaidExpensesPaise)} unpaid exp" else null,
+                                accent = TerracottaRed,
+                                modifier = Modifier.weight(1f),
+                                onClick = onOpenPartiesTab
+                            )
+                        }
+                    }
+                }
+
+                DashboardPanelId.STOCK_PROFIT_KPI -> {
+                    item(key = "panel_stock_profit_kpi") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            KpiTile(
+                                label = strings.availableStock,
+                                value = Formatters.formatWeight(metrics.availableRawGrams),
+                                subValue = "${metrics.availableFinishedPackets} pkts ready",
+                                accent = HarvestGreenDark,
+                                modifier = Modifier.weight(1f),
+                                onClick = onOpenStockTab
+                            )
+                            KpiTile(
+                                label = "${strings.todayProfitEst} (${strings.estimateLabel})",
+                                value = Formatters.formatRupees(metrics.todayProfitEstimatePaise),
+                                subValue = "COGS ${Formatters.formatRupees(metrics.todayCogsPaise)}",
+                                accent = if (metrics.todayProfitEstimatePaise >= 0L) HarvestGreen else TerracottaRed,
+                                modifier = Modifier.weight(1f),
+                                onClick = onOpenReportsTab
+                            )
+                        }
+                    }
+                }
+
+                DashboardPanelId.RECENT_ACTIVITY -> {
+                    item(key = "panel_recent_activity_header") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = strings.recentActivity,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            if (recentActivity.isNotEmpty()) {
+                                TextButton(onClick = onOpenEntriesTab) {
+                                    Text("View All")
+                                }
+                            }
+                        }
+                    }
+
+                    if (recentActivity.isEmpty()) {
+                        item(key = "panel_recent_activity_empty") {
+                            KhataCard(modifier = Modifier.fillMaxWidth()) {
                                 Text(
-                                    "Confirm paid or unpaid for accurate Cash & Bank balances",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    text = strings.noEntriesYet,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(vertical = 12.dp)
                                 )
                             }
                         }
-                        TextButton(onClick = onOpenUnpaidExpenses) {
-                            Text("Review")
+                    } else {
+                        items(recentActivity.take(15), key = { "${it.type}_${it.id}" }) { item ->
+                            ActivityRowCard(item = item, onClick = { onOpenActivityDetail(item) })
                         }
                     }
                 }
-            }
-        }
-
-        // 1. Five Big Tactile Primary Action Buttons (WhatsApp-simple entry)
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    BigActionButton(
-                        label = strings.addPurchase,
-                        icon = Icons.Default.AddShoppingCart,
-                        containerColor = HarvestGreen,
-                        contentColor = Color.White,
-                        testTag = "home_add_purchase_button",
-                        enabled = canWrite,
-                        modifier = Modifier.weight(1f),
-                        onClick = onAddPurchase
-                    )
-                    BigActionButton(
-                        label = strings.addSale,
-                        icon = Icons.Default.PointOfSale,
-                        containerColor = RoastedAmber,
-                        contentColor = Color.White,
-                        testTag = "home_add_sale_button",
-                        enabled = canWrite,
-                        modifier = Modifier.weight(1f),
-                        onClick = onAddSale
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    BigActionButton(
-                        label = strings.addPacking,
-                        icon = Icons.Default.Inventory2,
-                        containerColor = SlateTeal,
-                        contentColor = Color.White,
-                        testTag = "home_add_packing_button",
-                        enabled = canWrite,
-                        modifier = Modifier.weight(1f),
-                        onClick = onAddPacking
-                    )
-                    BigActionButton(
-                        label = strings.addPayment,
-                        icon = Icons.Default.CurrencyRupee,
-                        containerColor = HarvestGreenDark,
-                        contentColor = Color.White,
-                        testTag = "home_add_payment_button",
-                        enabled = canWrite,
-                        modifier = Modifier.weight(1f),
-                        onClick = onAddPayment
-                    )
-                }
-                BigActionButton(
-                    label = strings.addExpense,
-                    icon = Icons.Default.ReceiptLong,
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    testTag = "home_add_expense_button",
-                    enabled = canWrite,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = onAddExpense
-                )
-            }
-        }
-
-        // 2. Compact KPI Grid (Cash & Bank, Sales/Purchases, Receivables/Payables, Stock/Profit)
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    KpiTile(
-                        label = "Cash in Hand",
-                        value = Formatters.formatRupees(metrics.cashBalancePaise),
-                        subValue = if (metrics.totalUnpaidExpensesPaise > 0L) "Unpaid Exp: ${Formatters.formatRupees(metrics.totalUnpaidExpensesPaise)}" else "Live drawer balance",
-                        accent = if (metrics.cashBalancePaise >= 0L) HarvestGreen else TerracottaRed,
-                        modifier = Modifier.weight(1f),
-                        onClick = onOpenReportsTab
-                    )
-                    KpiTile(
-                        label = "Bank Balance",
-                        value = Formatters.formatRupees(metrics.bankBalancePaise),
-                        subValue = "UPI • Bank • Cheque",
-                        accent = if (metrics.bankBalancePaise >= 0L) SlateTeal else TerracottaRed,
-                        modifier = Modifier.weight(1f),
-                        onClick = onOpenReportsTab
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    KpiTile(
-                        label = strings.todaySales,
-                        value = Formatters.formatRupees(metrics.todaySalesPaise),
-                        subValue = if (metrics.todayRawSalesPaise > 0L) {
-                            "Raw ${Formatters.formatRupees(metrics.todayRawSalesPaise)} • Pack ${Formatters.formatRupees(metrics.todayPackedSalesPaise)}"
-                        } else null,
-                        accent = HarvestGreen,
-                        modifier = Modifier.weight(1f),
-                        onClick = onOpenEntriesTab
-                    )
-                    KpiTile(
-                        label = strings.todayPurchases,
-                        value = Formatters.formatRupees(metrics.todayPurchasesPaise),
-                        accent = RoastedAmber,
-                        modifier = Modifier.weight(1f),
-                        onClick = onOpenEntriesTab
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    KpiTile(
-                        label = strings.pendingFromRetailers,
-                        value = Formatters.formatRupees(metrics.totalReceivableFromRetailersPaise),
-                        accent = SlateTeal,
-                        modifier = Modifier.weight(1f),
-                        onClick = onOpenPartiesTab
-                    )
-                    KpiTile(
-                        label = strings.payableToSuppliers,
-                        value = Formatters.formatRupees(metrics.totalPayableToSuppliersPaise),
-                        subValue = if (metrics.totalUnpaidExpensesPaise > 0L) "+ ${Formatters.formatRupees(metrics.totalUnpaidExpensesPaise)} unpaid exp" else null,
-                        accent = TerracottaRed,
-                        modifier = Modifier.weight(1f),
-                        onClick = onOpenPartiesTab
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    KpiTile(
-                        label = strings.availableStock,
-                        value = Formatters.formatWeight(metrics.availableRawGrams),
-                        subValue = "${metrics.availableFinishedPackets} pkts ready",
-                        accent = HarvestGreenDark,
-                        modifier = Modifier.weight(1f),
-                        onClick = onOpenStockTab
-                    )
-                    KpiTile(
-                        label = "${strings.todayProfitEst} (${strings.estimateLabel})",
-                        value = Formatters.formatRupees(metrics.todayProfitEstimatePaise),
-                        subValue = "COGS ${Formatters.formatRupees(metrics.todayCogsPaise)}",
-                        accent = if (metrics.todayProfitEstimatePaise >= 0L) HarvestGreen else TerracottaRed,
-                        modifier = Modifier.weight(1f),
-                        onClick = onOpenReportsTab
-                    )
-                }
-            }
-        }
-
-        // 3. Recent Activity Header
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = strings.recentActivity,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                if (recentActivity.isNotEmpty()) {
-                    TextButton(onClick = onOpenEntriesTab) {
-                        Text("View All")
-                    }
-                }
-            }
-        }
-
-        if (recentActivity.isEmpty()) {
-            item {
-                KhataCard(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = strings.noEntriesYet,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 12.dp)
-                    )
-                }
-            }
-        } else {
-            items(recentActivity.take(15), key = { "${it.type}_${it.id}" }) { item ->
-                ActivityRowCard(item = item, onClick = { onOpenActivityDetail(item) })
             }
         }
     }
@@ -337,6 +404,9 @@ fun ActivityRowCard(
         "PAYMENT_IN" -> Triple("IN", HarvestGreenLight, HarvestGreen)
         "PAYMENT_OUT" -> Triple("OUT", TerracottaRedLight, TerracottaRed)
         "EXPENSE" -> Triple("EXP", TerracottaRedLight, TerracottaRed)
+        "EXPENSE_PAYMENT" -> Triple("EPAY", TerracottaRedLight, TerracottaRed)
+        "STOCK_ADJUSTMENT" -> Triple("ADJ", SlateTealLight, SlateTeal)
+        "CASH_FLOW" -> Triple("CASH", HarvestGreenLight, HarvestGreen)
         else -> Triple("RET", RoastedAmberLight, RoastedAmber)
     }
 

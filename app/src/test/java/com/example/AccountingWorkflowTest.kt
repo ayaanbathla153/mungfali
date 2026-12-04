@@ -759,11 +759,11 @@ class AccountingWorkflowTest {
         assertEquals(100_000L, calc.finishedNetGrams)
         assertEquals(5_000L, calc.wastageGrams)
         assertEquals(0L, calc.varianceGrams)
-        assertEquals(3L, calc.defectivePacketsTotal)
+        assertEquals(0L, calc.defectivePacketsTotal)
         assertEquals(10_500_00L, calc.rawMaterialCostPaise)
-        // Packaging includes defective pouches consumed: (100+2)*₹2 (₹204) + (50+1)*₹3 (₹153) = ₹357
-        assertEquals(357_00L, calc.packagingCostPaise)
-        assertEquals(11_857_00L, calc.totalBatchCostPaise)
+        // Defective packets are excluded from new packing calculations: 100*₹2 (₹200) + 50*₹3 (₹150) = ₹350
+        assertEquals(350_00L, calc.packagingCostPaise)
+        assertEquals(11_850_00L, calc.totalBatchCostPaise)
         assertEquals(2, calc.variants.size)
         // Total allocated across variants MUST equal totalBatchCostPaise with zero rounding drift!
         assertEquals(calc.totalBatchCostPaise, calc.variants.sumOf { it.allocatedTotalCostPaise })
@@ -795,7 +795,7 @@ class AccountingWorkflowTest {
         ).associateBy { it.product.id }
         assertEquals(100L, finMap[prod500.id]!!.availablePackets)
         assertEquals(50L, finMap[prod1kg.id]!!.availablePackets)
-        assertEquals(11_857_00L, finMap[prod500.id]!!.valuationPaise + finMap[prod1kg.id]!!.valuationPaise)
+        assertEquals(11_850_00L, finMap[prod500.id]!!.valuationPaise + finMap[prod1kg.id]!!.valuationPaise)
     }
 }
 

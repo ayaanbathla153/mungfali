@@ -17,7 +17,7 @@ import kotlin.math.abs
  *    posted ExpensePaymentRecord outflows.
  * 3. Capital, Withdrawals & Cash<->Bank Transfers: Affect cash/bank balances with ZERO P&L effect.
  * 4. Dual Revenue Streams: Raw mungfali direct trading and packed product sales are tracked
- *    separately (revenue, returns, FIFO/Weighted-Avg COGS, gross margin) and combined cleanly.
+ *    separately (revenue, returns, FIFO COGS, gross margin) and combined cleanly.
  */
 object AccountingEngine {
 
@@ -274,13 +274,21 @@ object AccountingEngine {
         val safeLabour = maxOf(0L, labourCostPaise)
         val safeOtherPack = maxOf(0L, otherPackingCostPaise)
 
-        val variantPackagingCosts = validInputs.map { inp ->
-            val totalPktsIncludingDefective = maxOf(0L, inp.packetsProduced) + maxOf(0L, inp.defectivePackets)
-            inp.packagingCostOverridePaise ?: (totalPktsIncludingDefective * maxOf(0L, inp.product.packagingCostPerPacketPaise))
+        val variantPkgRates = validInputs.map { inp ->
+            inp.packagingCostPerPacketPaise ?: maxOf(0L, inp.product.packagingCostPerPacketPaise)
+        }
+        val variantPackagingCosts = validInputs.mapIndexed { idx, inp ->
+            inp.packagingCostOverridePaise ?: (maxOf(0L, inp.packetsProduced) * variantPkgRates[idx])
+        }
+        val variantLabourRates = validInputs.map { maxOf(0L, it.labourCostPerPacketPaise) }
+        val variantLabourCosts = validInputs.mapIndexed { idx, inp ->
+            maxOf(0L, inp.packetsProduced) * variantLabourRates[idx]
         }
         val totalPackagingCost = variantPackagingCosts.sum()
-        val totalSharedPool = rawMaterialCostPaise + safeLabour + safeOtherPack
-        val totalBatchCost = totalSharedPool + totalPackagingCost
+        val totalVariantLabour = variantLabourCosts.sum()
+        val effectiveLabour = if (safeLabour > 0L) safeLabour else totalVariantLabour
+        val totalSharedPool = rawMaterialCostPaise + (if (safeLabour > 0L) safeLabour else 0L) + safeOtherPack
+        val totalBatchCost = totalSharedPool + totalPackagingCost + (if (safeLabour > 0L) 0L else totalVariantLabour)
 
         val totalVariantGoodWeight = validInputs.sumOf { maxOf(0L, it.packetsProduced) * maxOf(0L, it.product.packetWeightGrams) }
         var remainingRawCost = rawMaterialCostPaise
@@ -289,6 +297,7 @@ object AccountingEngine {
         val variantLines = validInputs.mapIndexed { idx, inp ->
             val wt = maxOf(0L, inp.packetsProduced) * maxOf(0L, inp.product.packetWeightGrams)
             val pkgCost = variantPackagingCosts[idx]
+            val vLabourCost = if (safeLabour > 0L) 0L else variantLabourCosts[idx]
             val isLast = idx == validInputs.lastIndex
             val allocRaw = if (totalVariantGoodWeight <= 0L) {
                 0L
@@ -310,7 +319,7 @@ object AccountingEngine {
                 remainingSharedCost -= share
                 share
             }
-            val allocTotal = allocShared + pkgCost
+            val allocTotal = allocShared + pkgCost + vLabourCost
             val unitCost = if (inp.packetsProduced > 0L) {
                 BigDecimal(allocTotal).divide(BigDecimal(inp.packetsProduced), 0, RoundingMode.HALF_UP).longValueExact()
             } else 0L
@@ -319,9 +328,12 @@ object AccountingEngine {
                 productName = inp.product.name,
                 packetWeightGrams = inp.product.packetWeightGrams,
                 packetsProduced = inp.packetsProduced,
-                defectivePackets = inp.defectivePackets,
+                defectivePackets = 0L,
                 expectedRawGrams = wt,
                 packagingCostPaise = pkgCost,
+                packagingCostPerPacketPaise = variantPkgRates[idx],
+                labourCostPerPacketPaise = if (safeLabour > 0L) 0L else variantLabourRates[idx],
+                labourCostPaise = vLabourCost,
                 allocatedRawCostPaise = allocRaw,
                 allocatedTotalCostPaise = allocTotal,
                 costPerPacketPaise = unitCost
@@ -355,11 +367,11 @@ object AccountingEngine {
             otherLossGrams = safeOtherLoss,
             wastageGrams = wastage,
             varianceGrams = variance,
-            defectivePacketsTotal = totalDefectivePackets,
+            defectivePacketsTotal = 0L,
             yieldPercent = yieldPct,
             rawMaterialCostPaise = rawMaterialCostPaise,
             packagingCostPaise = totalPackagingCost,
-            labourCostPaise = safeLabour,
+            labourCostPaise = effectiveLabour,
             otherPackingCostPaise = safeOtherPack,
             totalBatchCostPaise = totalBatchCost,
             costPerPacketPaise = avgCostPerPacket,
@@ -370,7 +382,7 @@ object AccountingEngine {
     }
 
     /**
-     * Estimates FIFO / Weighted-Average COGS for proposed packed sale line items.
+     * Estimates FIFO COGS for proposed packed sale line items.
      */
     fun estimateSaleCogs(
         business: Business,
@@ -401,7 +413,7 @@ object AccountingEngine {
     }
 
     /**
-     * Estimates FIFO / Weighted-Average COGS for a proposed direct Raw Mungfali sale.
+     * Estimates FIFO COGS for a proposed direct Raw Mungfali sale.
      */
     fun estimateRawSaleCogs(
         business: Business,

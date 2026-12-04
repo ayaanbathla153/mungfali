@@ -44,6 +44,7 @@ fun SaleFormScreen(
     availableRawGrams: Long = 0L,
     initialRetailerId: String? = null,
     repeatFrom: SaleRecord? = null,
+    editingSale: SaleRecord? = null,
     isOwner: Boolean,
     isBusy: Boolean,
     onQuickAddRetailer: (name: String, phone: String, onCreated: (String) -> Unit) -> Unit,
@@ -66,26 +67,51 @@ fun SaleFormScreen(
         negativeStockOverride: Boolean,
         notes: String
     ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onUpdatePacked: (
+        original: SaleRecord,
+        retailer: PartyRecord,
+        dateMillis: Long,
+        items: List<SaleLineItem>,
+        calc: SaleCalcResult,
+        paymentMode: PaymentMode,
+        negativeStockOverride: Boolean,
+        notes: String,
+        reason: String
+    ) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onUpdateRaw: (
+        original: SaleRecord,
+        retailer: PartyRecord,
+        dateMillis: Long,
+        rawRateBasis: RateBasis,
+        rawRateInputPaise: Long,
+        calc: SaleCalcResult,
+        paymentMode: PaymentMode,
+        negativeStockOverride: Boolean,
+        notes: String,
+        reason: String
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
     onClose: () -> Unit
 ) {
     BackHandler(onBack = onClose)
     val biz = workspace.business ?: return
+    val isEditing = editingSale != null
+    val prefill = editingSale ?: repeatFrom
     val activeProducts = workspace.products.filter { it.active }
     val stockByProduct = remember(finishedStock) { finishedStock.associateBy { it.product.id } }
 
     var saleType by remember {
-        mutableStateOf(repeatFrom?.let { SaleType.fromRaw(it.saleType) } ?: SaleType.PACKED)
+        mutableStateOf(prefill?.let { SaleType.fromRaw(it.saleType) } ?: SaleType.PACKED)
     }
-    var selectedRetailerId by remember { mutableStateOf(repeatFrom?.retailerId ?: initialRetailerId ?: "") }
+    var selectedRetailerId by remember { mutableStateOf(prefill?.retailerId ?: initialRetailerId ?: "") }
     val selectedRetailer = workspace.retailers.firstOrNull { it.id == selectedRetailerId }
-    var dateMillis by remember { mutableStateOf(System.currentTimeMillis()) }
+    var dateMillis by remember { mutableStateOf(editingSale?.dateMillis ?: System.currentTimeMillis()) }
 
     // Packed Sale state
     var nextLineUid by remember { mutableIntStateOf(10) }
     var lines by remember {
         mutableStateOf(
-            if (repeatFrom != null && repeatFrom.items.isNotEmpty()) {
-                repeatFrom.items.mapIndexed { idx, it ->
+            if (prefill != null && prefill.items.isNotEmpty()) {
+                prefill.items.mapIndexed { idx, it ->
                     DraftSaleLine(idx + 1, it.productId, it.packets.toString(), Formatters.paiseToInputString(it.ratePerPacketPaise))
                 }
             } else {
@@ -104,28 +130,37 @@ fun SaleFormScreen(
 
     // Raw Mungfali Sale state
     var rawUnit by remember { mutableStateOf(WeightUnit.fromRaw(biz.defaultWeightUnit)) }
-    var rawRateBasis by remember { mutableStateOf(repeatFrom?.let { RateBasis.fromRaw(it.rawRateBasis) } ?: RateBasis.PER_KG) }
+    var rawRateBasis by remember { mutableStateOf(prefill?.let { RateBasis.fromRaw(it.rawRateBasis) } ?: RateBasis.PER_KG) }
     var rawQtyText by remember {
         mutableStateOf(
-            if (repeatFrom != null && SaleType.fromRaw(repeatFrom.saleType) == SaleType.RAW && repeatFrom.rawQuantityGrams > 0L) {
-                (repeatFrom.rawQuantityGrams / 1000.0).toString()
+            if (prefill != null && SaleType.fromRaw(prefill.saleType) == SaleType.RAW && prefill.rawQuantityGrams > 0L) {
+                (prefill.rawQuantityGrams / 1000.0).toString()
             } else ""
         )
     }
     var rawRateText by remember {
         mutableStateOf(
-            if (repeatFrom != null && SaleType.fromRaw(repeatFrom.saleType) == SaleType.RAW && repeatFrom.rawRateInputPaise > 0L) {
-                Formatters.paiseToInputString(repeatFrom.rawRateInputPaise)
+            if (prefill != null && SaleType.fromRaw(prefill.saleType) == SaleType.RAW && prefill.rawRateInputPaise > 0L) {
+                Formatters.paiseToInputString(prefill.rawRateInputPaise)
             } else ""
         )
     }
 
-    var discountText by remember { mutableStateOf("") }
-    var deliveryText by remember { mutableStateOf("") }
-    var applyGst by remember { mutableStateOf(biz.gstEnabled) }
-    var receivedNowText by remember { mutableStateOf("") }
-    var paymentMode by remember { mutableStateOf(PaymentMode.CASH) }
-    var notes by remember { mutableStateOf(repeatFrom?.notes ?: "") }
+    var discountText by remember {
+        mutableStateOf(editingSale?.discountPaise?.takeIf { it > 0 }?.let { Formatters.paiseToInputString(it) } ?: "")
+    }
+    var deliveryText by remember {
+        mutableStateOf(editingSale?.deliveryChargePaise?.takeIf { it > 0 }?.let { Formatters.paiseToInputString(it) } ?: "")
+    }
+    var applyGst by remember { mutableStateOf(editingSale?.let { it.taxPaise > 0L } ?: biz.gstEnabled) }
+    var receivedNowText by remember {
+        mutableStateOf(editingSale?.receivedNowPaise?.takeIf { it > 0 }?.let { Formatters.paiseToInputString(it) } ?: "")
+    }
+    var paymentMode by remember {
+        mutableStateOf(editingSale?.let { PaymentMode.fromRaw(it.paymentMode) } ?: PaymentMode.CASH)
+    }
+    var notes by remember { mutableStateOf(prefill?.notes ?: "") }
+    var editReason by remember { mutableStateOf("") }
     var showQuickAdd by remember { mutableStateOf(false) }
     var showNegStockDialog by remember { mutableStateOf(false) }
 
@@ -148,15 +183,17 @@ fun SaleFormScreen(
     val rawQtyGrams = Formatters.parseWeightToGrams(rawQtyText, rawUnit) ?: 0L
     val rawRateInputPaise = Formatters.parseRupeesToPaise(rawRateText) ?: 0L
 
-    val insufficientMessages = remember(saleType, saleItems, stockByProduct, rawQtyGrams, availableRawGrams) {
+    val effectiveRawAvailable = availableRawGrams + (editingSale?.takeIf { SaleType.fromRaw(it.saleType) == SaleType.RAW }?.rawQuantityGrams ?: 0L)
+    val insufficientMessages = remember(saleType, saleItems, stockByProduct, rawQtyGrams, effectiveRawAvailable, editingSale) {
         if (saleType == SaleType.RAW) {
-            if (rawQtyGrams > availableRawGrams) {
-                listOf("Raw Mungfali: need ${Formatters.formatWeight(rawQtyGrams)}, have ${Formatters.formatWeight(availableRawGrams)}")
+            if (rawQtyGrams > effectiveRawAvailable) {
+                listOf("Raw Mungfali: need ${Formatters.formatWeight(rawQtyGrams)}, have ${Formatters.formatWeight(effectiveRawAvailable)}")
             } else emptyList()
         } else {
             saleItems.groupBy { it.productId }.mapNotNull { (pid, grouped) ->
                 val needed = grouped.sumOf { it.packets }
-                val avail = stockByProduct[pid]?.availablePackets ?: 0L
+                val ownOldPkts = editingSale?.items?.filter { it.productId == pid }?.sumOf { it.packets } ?: 0L
+                val avail = (stockByProduct[pid]?.availablePackets ?: 0L) + ownOldPkts
                 if (needed > avail) "${grouped.first().productName}: need $needed, have $avail" else null
             }
         }
@@ -185,7 +222,7 @@ fun SaleFormScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(strings.addSale, fontWeight = FontWeight.Bold) },
+                title = { Text(if (isEditing) "Edit ${editingSale?.invoiceNumber ?: strings.sale}" else strings.addSale, fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onClose, modifier = Modifier.testTag("sale_back_button")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -203,19 +240,21 @@ fun SaleFormScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Dual Revenue Stream Toggle: Packed Products vs Direct Raw Mungfali Trading
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = saleType == SaleType.PACKED,
-                    onClick = { saleType = SaleType.PACKED },
-                    label = { Text("Packed Products") },
-                    modifier = Modifier.weight(1f).testTag("sale_type_packed")
-                )
-                FilterChip(
-                    selected = saleType == SaleType.RAW,
-                    onClick = { saleType = SaleType.RAW },
-                    label = { Text("Raw Mungfali Sale") },
-                    modifier = Modifier.weight(1f).testTag("sale_type_raw")
-                )
+            if (!isEditing) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = saleType == SaleType.PACKED,
+                        onClick = { saleType = SaleType.PACKED },
+                        label = { Text("Packed Products") },
+                        modifier = Modifier.weight(1f).testTag("sale_type_packed")
+                    )
+                    FilterChip(
+                        selected = saleType == SaleType.RAW,
+                        onClick = { saleType = SaleType.RAW },
+                        label = { Text("Raw Mungfali Sale") },
+                        modifier = Modifier.weight(1f).testTag("sale_type_raw")
+                    )
+                }
             }
 
             SearchablePartySelector(
@@ -417,6 +456,17 @@ fun SaleFormScreen(
 
             OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(strings.notes) }, modifier = Modifier.fillMaxWidth())
 
+            if (isEditing) {
+                OutlinedTextField(
+                    value = editReason,
+                    onValueChange = { editReason = it },
+                    label = { Text("Reason for edit *") },
+                    placeholder = { Text("e.g. Corrected quantity or rate") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("sale_edit_reason_input")
+                )
+            }
+
             val canOverride = biz.allowNegativeStockOverride && isOwner
             val stockBlocked = insufficientMessages.isNotEmpty() && !canOverride
             val hasValidQty = if (saleType == SaleType.RAW) rawQtyGrams > 0L else saleItems.isNotEmpty()
@@ -426,20 +476,31 @@ fun SaleFormScreen(
                     val ret = selectedRetailer ?: return@Button
                     if (insufficientMessages.isNotEmpty() && canOverride) {
                         showNegStockDialog = true
+                    } else if (editingSale != null) {
+                        if (saleType == SaleType.RAW) {
+                            onUpdateRaw(editingSale, ret, dateMillis, rawRateBasis, rawRateInputPaise, calc, paymentMode, false, notes.trim(), editReason.trim())
+                        } else {
+                            onUpdatePacked(editingSale, ret, dateMillis, saleItems, calc, paymentMode, false, notes.trim(), editReason.trim())
+                        }
                     } else if (saleType == SaleType.RAW) {
                         onSaveRaw(ret, dateMillis, rawRateBasis, rawRateInputPaise, calc, paymentMode, false, notes.trim())
                     } else {
                         onSave(ret, dateMillis, saleItems, calc, paymentMode, false, notes.trim())
                     }
                 },
-                enabled = !isBusy && selectedRetailer != null && hasValidQty && calc.grandTotalPaise > 0L && !stockBlocked,
+                enabled = !isBusy && selectedRetailer != null && hasValidQty && calc.grandTotalPaise > 0L && !stockBlocked && (!isEditing || editReason.trim().length >= 3),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp)
                     .testTag("sale_save_button")
             ) {
                 Text(
-                    if (isBusy) "Saving..." else if (saleType == SaleType.RAW) "Save Raw Sale" else "${strings.save} ${strings.sale}",
+                    when {
+                        isBusy -> "Saving..."
+                        isEditing -> "Update Sale"
+                        saleType == SaleType.RAW -> "Save Raw Sale"
+                        else -> "${strings.save} ${strings.sale}"
+                    },
                     style = MaterialTheme.typography.titleMedium
                 )
             }
@@ -466,7 +527,13 @@ fun SaleFormScreen(
             confirmButton = {
                 Button(onClick = {
                     showNegStockDialog = false
-                    if (saleType == SaleType.RAW) {
+                    if (editingSale != null) {
+                        if (saleType == SaleType.RAW) {
+                            onUpdateRaw(editingSale, selectedRetailer, dateMillis, rawRateBasis, rawRateInputPaise, calc, paymentMode, true, notes.trim(), editReason.trim())
+                        } else {
+                            onUpdatePacked(editingSale, selectedRetailer, dateMillis, saleItems, calc, paymentMode, true, notes.trim(), editReason.trim())
+                        }
+                    } else if (saleType == SaleType.RAW) {
                         onSaveRaw(selectedRetailer, dateMillis, rawRateBasis, rawRateInputPaise, calc, paymentMode, true, notes.trim())
                     } else {
                         onSave(selectedRetailer, dateMillis, saleItems, calc, paymentMode, true, notes.trim())
@@ -487,6 +554,7 @@ fun PaymentFormScreen(
     workspace: BusinessWorkspaceData,
     initialDirection: PaymentDirection = PaymentDirection.RETAILER_RECEIPT,
     initialPartyId: String? = null,
+    editingPayment: PaymentRecord? = null,
     isBusy: Boolean,
     onSave: (
         direction: PaymentDirection,
@@ -499,21 +567,39 @@ fun PaymentFormScreen(
         allocatedAmountPaise: Long,
         notes: String
     ) -> Unit,
+    onUpdate: (
+        original: PaymentRecord,
+        party: PartyRecord,
+        dateMillis: Long,
+        amountPaise: Long,
+        mode: PaymentMode,
+        referenceNumber: String,
+        linkedInvoiceId: String,
+        allocatedAmountPaise: Long,
+        notes: String,
+        reason: String
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
     onClose: () -> Unit
 ) {
     BackHandler(onBack = onClose)
 
-    var direction by remember { mutableStateOf(initialDirection) }
-    var selectedPartyId by remember { mutableStateOf(initialPartyId ?: "") }
+    val isEditing = editingPayment != null
+    var direction by remember {
+        mutableStateOf(editingPayment?.let { PaymentDirection.fromRaw(it.direction) } ?: initialDirection)
+    }
+    var selectedPartyId by remember { mutableStateOf(editingPayment?.partyId ?: initialPartyId ?: "") }
     val parties = if (direction == PaymentDirection.SUPPLIER_PAYMENT) workspace.suppliers else workspace.retailers
     val selectedParty = parties.firstOrNull { it.id == selectedPartyId }
 
-    var dateMillis by remember { mutableStateOf(System.currentTimeMillis()) }
-    var amountText by remember { mutableStateOf("") }
-    var mode by remember { mutableStateOf(PaymentMode.CASH) }
-    var referenceNumber by remember { mutableStateOf("") }
-    var linkedInvoiceId by remember { mutableStateOf("") }
-    var notes by remember { mutableStateOf("") }
+    var dateMillis by remember { mutableStateOf(editingPayment?.dateMillis ?: System.currentTimeMillis()) }
+    var amountText by remember {
+        mutableStateOf(editingPayment?.amountPaise?.takeIf { it > 0 }?.let { Formatters.paiseToInputString(it) } ?: "")
+    }
+    var mode by remember { mutableStateOf(editingPayment?.let { PaymentMode.fromRaw(it.mode) } ?: PaymentMode.CASH) }
+    var referenceNumber by remember { mutableStateOf(editingPayment?.referenceNumber ?: "") }
+    var linkedInvoiceId by remember { mutableStateOf(editingPayment?.linkedInvoiceId ?: "") }
+    var notes by remember { mutableStateOf(editingPayment?.notes ?: "") }
+    var editReason by remember { mutableStateOf("") }
 
     val amountPaise = Formatters.parseRupeesToPaise(amountText) ?: 0L
 
@@ -535,7 +621,14 @@ fun PaymentFormScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(strings.addPayment, fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        if (isEditing) {
+                            if (direction == PaymentDirection.SUPPLIER_PAYMENT) "Edit Supplier Payment" else "Edit Customer Receipt"
+                        } else strings.addPayment,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onClose, modifier = Modifier.testTag("payment_back_button")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -552,19 +645,21 @@ fun PaymentFormScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = direction == PaymentDirection.RETAILER_RECEIPT,
-                    onClick = { direction = PaymentDirection.RETAILER_RECEIPT; selectedPartyId = ""; linkedInvoiceId = "" },
-                    label = { Text(strings.receiveFromRetailer) },
-                    modifier = Modifier.weight(1f)
-                )
-                FilterChip(
-                    selected = direction == PaymentDirection.SUPPLIER_PAYMENT,
-                    onClick = { direction = PaymentDirection.SUPPLIER_PAYMENT; selectedPartyId = ""; linkedInvoiceId = "" },
-                    label = { Text(strings.paySupplier) },
-                    modifier = Modifier.weight(1f)
-                )
+            if (!isEditing) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = direction == PaymentDirection.RETAILER_RECEIPT,
+                        onClick = { direction = PaymentDirection.RETAILER_RECEIPT; selectedPartyId = ""; linkedInvoiceId = "" },
+                        label = { Text(strings.receiveFromRetailer) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = direction == PaymentDirection.SUPPLIER_PAYMENT,
+                        onClick = { direction = PaymentDirection.SUPPLIER_PAYMENT; selectedPartyId = ""; linkedInvoiceId = "" },
+                        label = { Text(strings.paySupplier) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
 
             SearchablePartySelector(
@@ -643,19 +738,41 @@ fun PaymentFormScreen(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            if (isEditing) {
+                OutlinedTextField(
+                    value = editReason,
+                    onValueChange = { editReason = it },
+                    label = { Text("Reason for edit *") },
+                    placeholder = { Text("e.g. Corrected amount or mode") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("payment_edit_reason_input")
+                )
+            }
+
             Button(
                 onClick = {
                     val party = selectedParty ?: return@Button
                     val allocated = if (linkedInvoiceId.isNotBlank()) amountPaise else 0L
-                    onSave(direction, party, dateMillis, amountPaise, mode, referenceNumber.trim(), linkedInvoiceId, allocated, notes.trim())
+                    if (editingPayment != null) {
+                        onUpdate(editingPayment, party, dateMillis, amountPaise, mode, referenceNumber.trim(), linkedInvoiceId, allocated, notes.trim(), editReason.trim())
+                    } else {
+                        onSave(direction, party, dateMillis, amountPaise, mode, referenceNumber.trim(), linkedInvoiceId, allocated, notes.trim())
+                    }
                 },
-                enabled = !isBusy && selectedParty != null && amountPaise > 0L,
+                enabled = !isBusy && selectedParty != null && amountPaise > 0L && (!isEditing || editReason.trim().length >= 3),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp)
                     .testTag("payment_save_button")
             ) {
-                Text(if (isBusy) "Saving..." else "${strings.save} ${strings.payment}", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    when {
+                        isBusy -> "Saving..."
+                        isEditing -> "Update ${strings.payment}"
+                        else -> "${strings.save} ${strings.payment}"
+                    },
+                    style = MaterialTheme.typography.titleMedium
+                )
             }
             Spacer(Modifier.height(24.dp))
         }
@@ -667,6 +784,7 @@ fun PaymentFormScreen(
 fun ExpenseFormScreen(
     strings: AppStrings,
     workspace: BusinessWorkspaceData,
+    editingExpense: ExpenseRecord? = null,
     isBusy: Boolean,
     onSave: (
         dateMillis: Long,
@@ -681,28 +799,96 @@ fun ExpenseFormScreen(
         paymentDateMillis: Long,
         paymentReference: String
     ) -> Unit,
+    onUpdate: (
+        original: ExpenseRecord,
+        dateMillis: Long,
+        category: String,
+        costBucket: ExpenseBucket,
+        amountPaise: Long,
+        mode: PaymentMode,
+        description: String,
+        partyId: String,
+        partyName: String,
+        includedInBatchCost: Boolean,
+        paidNowPaise: Long?,
+        paymentDateMillis: Long,
+        paymentReference: String,
+        reason: String
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
     onClose: () -> Unit
 ) {
     BackHandler(onBack = onClose)
 
+    val isEditing = editingExpense != null
+    val postedPaymentsForExpense = remember(editingExpense, workspace.expensePayments) {
+        if (editingExpense == null) emptyList()
+        else workspace.expensePayments.filter {
+            it.expenseId == editingExpense.id && EntryStatus.fromRaw(it.status) == EntryStatus.POSTED
+        }
+    }
+    val initPayment = remember(editingExpense, postedPaymentsForExpense) {
+        if (editingExpense == null) null
+        else postedPaymentsForExpense.firstOrNull { it.id == "epay_init_${editingExpense.id}" }
+    }
+    val hasMultipleOrSubsequentPayments = remember(editingExpense, postedPaymentsForExpense) {
+        editingExpense != null && postedPaymentsForExpense.any { it.id != "epay_init_${editingExpense.id}" }
+    }
+    val existingPaidTotal = remember(postedPaymentsForExpense) {
+        postedPaymentsForExpense.sumOf { it.amountPaise }
+    }
+
     val categories = workspace.business?.expenseCategories?.ifEmpty { DEFAULT_EXPENSE_CATEGORIES } ?: DEFAULT_EXPENSE_CATEGORIES
-    var selectedCategory by remember { mutableStateOf(categories.first()) }
-    var bucket by remember { mutableStateOf(defaultBucketForCategory(categories.first())) }
-    var dateMillis by remember { mutableStateOf(System.currentTimeMillis()) }
-    var amountText by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf(editingExpense?.category ?: categories.first()) }
+    var bucket by remember {
+        mutableStateOf(
+            editingExpense?.let { ExpenseBucket.fromRaw(it.costBucket) } ?: defaultBucketForCategory(categories.first())
+        )
+    }
+    var dateMillis by remember { mutableStateOf(editingExpense?.dateMillis ?: System.currentTimeMillis()) }
+    var amountText by remember {
+        mutableStateOf(editingExpense?.amountPaise?.takeIf { it > 0 }?.let { Formatters.paiseToInputString(it) } ?: "")
+    }
 
     // Separated Payment Tracking
-    var payStatusChoice by remember { mutableStateOf(ExpensePaymentStatus.PAID) }
-    var partialPaidText by remember { mutableStateOf("") }
-    var mode by remember { mutableStateOf(PaymentMode.CASH) }
-    var paymentDateMillis by remember { mutableStateOf(System.currentTimeMillis()) }
-    var paymentReference by remember { mutableStateOf("") }
-    var partyName by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
-    var includedInBatchCost by remember { mutableStateOf(false) }
+    var payStatusChoice by remember {
+        mutableStateOf(
+            if (editingExpense == null) ExpensePaymentStatus.PAID
+            else {
+                val paid = initPayment?.amountPaise ?: editingExpense.paidAmountPaise
+                when {
+                    paid >= editingExpense.amountPaise && editingExpense.amountPaise > 0L -> ExpensePaymentStatus.PAID
+                    paid > 0L -> ExpensePaymentStatus.PARTIALLY_PAID
+                    else -> ExpensePaymentStatus.UNPAID
+                }
+            }
+        )
+    }
+    var partialPaidText by remember {
+        mutableStateOf(
+            if (editingExpense != null) {
+                val paid = initPayment?.amountPaise ?: editingExpense.paidAmountPaise
+                if (paid in 1L until editingExpense.amountPaise) Formatters.paiseToInputString(paid) else ""
+            } else ""
+        )
+    }
+    var mode by remember {
+        mutableStateOf(
+            initPayment?.let { PaymentMode.fromRaw(it.mode) }
+                ?: editingExpense?.let { PaymentMode.fromRaw(it.mode) }
+                ?: PaymentMode.CASH
+        )
+    }
+    var paymentDateMillis by remember { mutableStateOf(initPayment?.dateMillis ?: editingExpense?.dateMillis ?: System.currentTimeMillis()) }
+    var paymentReference by remember { mutableStateOf(initPayment?.referenceNumber ?: "") }
+    var partyName by remember { mutableStateOf(editingExpense?.partyName ?: "") }
+    var description by remember { mutableStateOf(editingExpense?.description ?: "") }
+    var includedInBatchCost by remember { mutableStateOf(editingExpense?.includedInBatchCost ?: false) }
+    var editReason by remember { mutableStateOf("") }
 
     val amountPaise = Formatters.parseRupeesToPaise(amountText) ?: 0L
-    val paidNowPaise = when (payStatusChoice) {
+    val paidNowPaise = if (hasMultipleOrSubsequentPayments) {
+        existingPaidTotal
+    } else when (payStatusChoice) {
         ExpensePaymentStatus.PAID -> amountPaise
         ExpensePaymentStatus.PARTIALLY_PAID -> (Formatters.parseRupeesToPaise(partialPaidText) ?: 0L).coerceIn(0L, amountPaise)
         else -> 0L
@@ -712,7 +898,7 @@ fun ExpenseFormScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(strings.addExpense, fontWeight = FontWeight.Bold) },
+                title = { Text(if (isEditing) "Edit ${strings.expense}" else strings.addExpense, fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onClose, modifier = Modifier.testTag("expense_back_button")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -759,62 +945,80 @@ fun ExpenseFormScreen(
             )
 
             // Payment Status Separation (Paid / Partial / Unpaid Pay Later)
-            Text("Payment Status (Cash/Bank Impact)", style = MaterialTheme.typography.labelLarge)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = payStatusChoice == ExpensePaymentStatus.PAID,
-                    onClick = { payStatusChoice = ExpensePaymentStatus.PAID },
-                    label = { Text("Paid Full") },
-                    modifier = Modifier.weight(1f).testTag("expense_status_paid")
-                )
-                FilterChip(
-                    selected = payStatusChoice == ExpensePaymentStatus.PARTIALLY_PAID,
-                    onClick = { payStatusChoice = ExpensePaymentStatus.PARTIALLY_PAID },
-                    label = { Text("Partial") },
-                    modifier = Modifier.weight(1f).testTag("expense_status_partial")
-                )
-                FilterChip(
-                    selected = payStatusChoice == ExpensePaymentStatus.UNPAID,
-                    onClick = { payStatusChoice = ExpensePaymentStatus.UNPAID },
-                    label = { Text("Unpaid") },
-                    modifier = Modifier.weight(1f).testTag("expense_status_unpaid")
-                )
-            }
-
-            if (payStatusChoice == ExpensePaymentStatus.PARTIALLY_PAID) {
-                NumericTextField(
-                    value = partialPaidText,
-                    onValueChange = { partialPaidText = it },
-                    label = "Amount Paid Now (₹)",
-                    prefixText = "₹",
-                    testTag = "expense_paid_now_input",
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            if (payStatusChoice != ExpensePaymentStatus.UNPAID) {
-                Text(strings.paymentMode, style = MaterialTheme.typography.labelLarge)
-                PaymentModeSelector(selected = mode, onSelect = { mode = it })
-                val accNote = when (PaymentAccount.fromMode(mode)) {
-                    PaymentAccount.CASH -> "Reduces Cash Drawer by ${Formatters.formatRupees(paidNowPaise)}"
-                    PaymentAccount.BANK -> "Reduces Bank Balance by ${Formatters.formatRupees(paidNowPaise)}"
-                    PaymentAccount.OTHER -> "Tracked separately under Non-Cash / Non-Bank settlements"
-                }
-                Text(accNote, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                DateSelectorField(label = "Payment Date", dateMillis = paymentDateMillis, onDateSelected = { paymentDateMillis = it })
-                OutlinedTextField(
-                    value = paymentReference,
-                    onValueChange = { paymentReference = it },
-                    label = { Text("Payment Reference / Bill # (optional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            } else {
+            if (hasMultipleOrSubsequentPayments) {
                 KhataCard(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
                     Text(
-                        "Unpaid expense: counted in Profit & Loss today, does NOT reduce Cash/Bank until you record a payment later from Entries.",
-                        style = MaterialTheme.typography.bodySmall
+                        "Multiple or subsequent expense payments exist (Total paid: ${Formatters.formatRupees(existingPaidTotal)}). Edit or delete individual payments from the entry detail view.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (amountPaise in 1L until existingPaidTotal) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Expense amount cannot be less than already paid (${Formatters.formatRupees(existingPaidTotal)}).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TerracottaRed
+                        )
+                    }
+                }
+            } else {
+                Text("Payment Status (Cash/Bank Impact)", style = MaterialTheme.typography.labelLarge)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = payStatusChoice == ExpensePaymentStatus.PAID,
+                        onClick = { payStatusChoice = ExpensePaymentStatus.PAID },
+                        label = { Text("Paid Full") },
+                        modifier = Modifier.weight(1f).testTag("expense_status_paid")
+                    )
+                    FilterChip(
+                        selected = payStatusChoice == ExpensePaymentStatus.PARTIALLY_PAID,
+                        onClick = { payStatusChoice = ExpensePaymentStatus.PARTIALLY_PAID },
+                        label = { Text("Partial") },
+                        modifier = Modifier.weight(1f).testTag("expense_status_partial")
+                    )
+                    FilterChip(
+                        selected = payStatusChoice == ExpensePaymentStatus.UNPAID,
+                        onClick = { payStatusChoice = ExpensePaymentStatus.UNPAID },
+                        label = { Text("Unpaid") },
+                        modifier = Modifier.weight(1f).testTag("expense_status_unpaid")
+                    )
+                }
+
+                if (payStatusChoice == ExpensePaymentStatus.PARTIALLY_PAID) {
+                    NumericTextField(
+                        value = partialPaidText,
+                        onValueChange = { partialPaidText = it },
+                        label = "Amount Paid Now (₹)",
+                        prefixText = "₹",
+                        testTag = "expense_paid_now_input",
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                if (payStatusChoice != ExpensePaymentStatus.UNPAID) {
+                    Text(strings.paymentMode, style = MaterialTheme.typography.labelLarge)
+                    PaymentModeSelector(selected = mode, onSelect = { mode = it })
+                    val accNote = when (PaymentAccount.fromMode(mode)) {
+                        PaymentAccount.CASH -> "Reduces Cash Drawer by ${Formatters.formatRupees(paidNowPaise)}"
+                        PaymentAccount.BANK -> "Reduces Bank Balance by ${Formatters.formatRupees(paidNowPaise)}"
+                        PaymentAccount.OTHER -> "Tracked separately under Non-Cash / Non-Bank settlements"
+                    }
+                    Text(accNote, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    DateSelectorField(label = "Payment Date", dateMillis = paymentDateMillis, onDateSelected = { paymentDateMillis = it })
+                    OutlinedTextField(
+                        value = paymentReference,
+                        onValueChange = { paymentReference = it },
+                        label = { Text("Payment Reference / Bill # (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    KhataCard(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
+                        Text(
+                            "Unpaid expense: counted in Profit & Loss today, does NOT reduce Cash/Bank until you record a payment later from Entries.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
             }
 
@@ -882,23 +1086,51 @@ fun ExpenseFormScreen(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            val partialValid = payStatusChoice != ExpensePaymentStatus.PARTIALLY_PAID || (paidNowPaise > 0L && paidNowPaise < amountPaise)
+            if (isEditing) {
+                OutlinedTextField(
+                    value = editReason,
+                    onValueChange = { editReason = it },
+                    label = { Text("Reason for edit *") },
+                    placeholder = { Text("e.g. Corrected amount or category") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("expense_edit_reason_input")
+                )
+            }
+
+            val partialValid = hasMultipleOrSubsequentPayments || payStatusChoice != ExpensePaymentStatus.PARTIALLY_PAID || (paidNowPaise > 0L && paidNowPaise < amountPaise)
+            val amountCoversPaid = !hasMultipleOrSubsequentPayments || amountPaise >= existingPaidTotal
 
             Button(
                 onClick = {
-                    onSave(
-                        dateMillis, selectedCategory, bucket, amountPaise, mode,
-                        description.trim(), partyName.trim(), includedInBatchCost,
-                        paidNowPaise, paymentDateMillis, paymentReference.trim()
-                    )
+                    if (editingExpense != null) {
+                        onUpdate(
+                            editingExpense, dateMillis, selectedCategory, bucket, amountPaise, mode,
+                            description.trim(), editingExpense.partyId, partyName.trim(), includedInBatchCost,
+                            if (hasMultipleOrSubsequentPayments) null else paidNowPaise,
+                            paymentDateMillis, paymentReference.trim(), editReason.trim()
+                        )
+                    } else {
+                        onSave(
+                            dateMillis, selectedCategory, bucket, amountPaise, mode,
+                            description.trim(), partyName.trim(), includedInBatchCost,
+                            paidNowPaise, paymentDateMillis, paymentReference.trim()
+                        )
+                    }
                 },
-                enabled = !isBusy && amountPaise > 0L && partialValid,
+                enabled = !isBusy && amountPaise > 0L && partialValid && amountCoversPaid && (!isEditing || editReason.trim().length >= 3),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp)
                     .testTag("expense_save_button")
             ) {
-                Text(if (isBusy) "Saving..." else "${strings.save} ${strings.expense}", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    when {
+                        isBusy -> "Saving..."
+                        isEditing -> "Update ${strings.expense}"
+                        else -> "${strings.save} ${strings.expense}"
+                    },
+                    style = MaterialTheme.typography.titleMedium
+                )
             }
             Spacer(Modifier.height(24.dp))
         }

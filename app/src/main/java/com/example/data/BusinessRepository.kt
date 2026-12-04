@@ -2,6 +2,8 @@ package com.example.data
 
 import android.content.Context
 import com.example.R
+import com.example.domain.DashboardPanelConfig
+import com.example.domain.DashboardPreferenceManager
 import com.example.domain.Formatters
 import com.example.model.*
 import com.google.firebase.Firebase
@@ -145,6 +147,59 @@ class BusinessRepository(
     fun observeSeasonReports(businessId: String) = observeCollection(businessId, "seasonReports", SeasonReportSnapshot::class.java)
     fun observeAuditLogs(businessId: String) = observeCollection(businessId, "auditLogs", AuditLogRecord::class.java)
     fun observeSyncQueue(businessId: String) = observeCollection(businessId, "syncQueue", SyncQueueEvent::class.java)
+
+    fun observeDashboardPreferences(businessId: String): Flow<List<DashboardPanelConfig>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("businesses").document(businessId)
+                .collection("dashboardPreferences").document(uid)
+                .snapshots()
+                .map { snap ->
+                    if (!snap.exists()) {
+                        DashboardPreferenceManager.DEFAULT_PANELS
+                    } else {
+                        val rec = snap.toObject(DashboardPreferenceRecord::class.java)
+                        DashboardPreferenceManager.sanitize(rec?.panelOrder, rec?.hiddenPanels)
+                    }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    emit(DashboardPreferenceManager.DEFAULT_PANELS)
+                }
+        )
+    }
+
+    suspend fun saveDashboardPreferences(businessId: String, panels: List<DashboardPanelConfig>): Result<Unit> {
+        return try {
+            val uid = requireUserId()
+            val path = "businesses/$businessId/dashboardPreferences/$uid"
+            val sanitized = DashboardPreferenceManager.sanitize(
+                DashboardPreferenceManager.toOrderStrings(panels),
+                DashboardPreferenceManager.toHiddenStrings(panels)
+            )
+            db.collection("businesses").document(businessId)
+                .collection("dashboardPreferences").document(uid)
+                .set(
+                    mapOf(
+                        "businessId" to businessId,
+                        "uid" to uid,
+                        "panelOrder" to DashboardPreferenceManager.toOrderStrings(sanitized),
+                        "hiddenPanels" to DashboardPreferenceManager.toHiddenStrings(sanitized),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "businesses/$businessId/dashboardPreferences")
+            Result.failure(e)
+        }
+    }
 
     /**
      * Creates a brand new business, initial Owner member profile, default season,

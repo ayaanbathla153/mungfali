@@ -49,11 +49,11 @@ private enum class MainTab(val tag: String, val icon: ImageVector) {
 
 private sealed interface ActiveOverlay {
     data object None : ActiveOverlay
-    data class Purchase(val supplierId: String? = null, val repeatFrom: PurchaseRecord? = null) : ActiveOverlay
+    data class Purchase(val supplierId: String? = null, val repeatFrom: PurchaseRecord? = null, val editingPurchase: PurchaseRecord? = null) : ActiveOverlay
     data class Packing(val editingBatch: PackingBatchRecord? = null) : ActiveOverlay
-    data class Sale(val retailerId: String? = null, val repeatFrom: SaleRecord? = null) : ActiveOverlay
-    data class Payment(val direction: PaymentDirection = PaymentDirection.RETAILER_RECEIPT, val partyId: String? = null) : ActiveOverlay
-    data object Expense : ActiveOverlay
+    data class Sale(val retailerId: String? = null, val repeatFrom: SaleRecord? = null, val editingSale: SaleRecord? = null) : ActiveOverlay
+    data class Payment(val direction: PaymentDirection = PaymentDirection.RETAILER_RECEIPT, val partyId: String? = null, val editingPayment: PaymentRecord? = null) : ActiveOverlay
+    data class Expense(val editingExpense: ExpenseRecord? = null) : ActiveOverlay
     data object Settings : ActiveOverlay
 }
 
@@ -203,8 +203,10 @@ private fun AuthenticatedWorkspace(
     var entriesInitialFilter by remember { mutableStateOf("ALL") }
     var activeOverlay by remember { mutableStateOf<ActiveOverlay>(ActiveOverlay.None) }
     var showOperatorSwitcher by remember { mutableStateOf(false) }
+    var showCustomizeDashboard by remember { mutableStateOf(false) }
     var homeDetailItem by remember { mutableStateOf<RecentActivityItem?>(null) }
     var lastSavedSaleIdForShare by remember { mutableStateOf<String?>(null) }
+    val dashboardPanels by viewModel.dashboardPanels.collectAsStateWithLifecycle()
 
     val canWrite = viewModel.canCurrentOperatorWrite()
     val isOwner = viewModel.isCurrentOperatorOwner()
@@ -215,6 +217,24 @@ private fun AuthenticatedWorkspace(
         expenseSummaries.associateBy { it.expense.id }
     }
 
+    if (showCustomizeDashboard) {
+        DashboardCustomizeDialog(
+            currentPanels = dashboardPanels,
+            isBusy = isBusy,
+            onDismiss = { showCustomizeDashboard = false },
+            onSave = { updated ->
+                viewModel.saveDashboardPanels(updated) {
+                    showCustomizeDashboard = false
+                }
+            },
+            onResetDefault = {
+                viewModel.resetDashboardPanels {
+                    showCustomizeDashboard = false
+                }
+            }
+        )
+    }
+
     when (val overlay = activeOverlay) {
         is ActiveOverlay.Purchase -> {
             PurchaseFormScreen(
@@ -222,12 +242,18 @@ private fun AuthenticatedWorkspace(
                 workspace = workspace,
                 initialSupplierId = overlay.supplierId,
                 repeatFrom = overlay.repeatFrom,
+                editingPurchase = overlay.editingPurchase,
                 isBusy = isBusy,
                 onQuickAddSupplier = { name, phone, onCreated ->
                     viewModel.saveParty(true, null, name, phone, "", "", "", 0L, "", true, onCreated)
                 },
                 onSave = { sup, dt, bill, unit, basis, rate, bags, calc, paid, mode, notes ->
                     viewModel.savePurchase(sup, dt, bill, unit, basis, rate, bags, calc, paid, mode, notes) {
+                        activeOverlay = ActiveOverlay.None
+                    }
+                },
+                onUpdate = { orig, sup, dt, bill, unit, basis, rate, bags, calc, paid, mode, notes, reason ->
+                    viewModel.editPurchase(orig, sup, dt, bill, unit, basis, rate, bags, calc, paid, mode, notes, reason) {
                         activeOverlay = ActiveOverlay.None
                     }
                 },
@@ -248,6 +274,11 @@ private fun AuthenticatedWorkspace(
                         activeOverlay = ActiveOverlay.None
                     }
                 },
+                onUpdateBatch = { orig, dt, lotId, calc, varianceReason, notes, reason ->
+                    viewModel.editPackingBatch(orig, dt, lotId, calc, varianceReason, notes, reason) {
+                        activeOverlay = ActiveOverlay.None
+                    }
+                },
                 onClose = { activeOverlay = ActiveOverlay.None }
             )
             return
@@ -261,6 +292,7 @@ private fun AuthenticatedWorkspace(
                 availableRawGrams = rawStockSummary.availableGrams,
                 initialRetailerId = overlay.retailerId,
                 repeatFrom = overlay.repeatFrom,
+                editingSale = overlay.editingSale,
                 isOwner = isOwner,
                 isBusy = isBusy,
                 onQuickAddRetailer = { name, phone, onCreated ->
@@ -278,6 +310,16 @@ private fun AuthenticatedWorkspace(
                         lastSavedSaleIdForShare = saleId
                     }
                 },
+                onUpdatePacked = { orig, ret, dt, items, calc, mode, negOverride, notes, reason ->
+                    viewModel.editSale(orig, ret, dt, items, calc, mode, negOverride, notes, reason) {
+                        activeOverlay = ActiveOverlay.None
+                    }
+                },
+                onUpdateRaw = { orig, ret, dt, basis, rateInput, calc, mode, negOverride, notes, reason ->
+                    viewModel.editRawSale(orig, ret, dt, basis, rateInput, calc, mode, negOverride, notes, reason) {
+                        activeOverlay = ActiveOverlay.None
+                    }
+                },
                 onClose = { activeOverlay = ActiveOverlay.None }
             )
             return
@@ -289,9 +331,15 @@ private fun AuthenticatedWorkspace(
                 workspace = workspace,
                 initialDirection = overlay.direction,
                 initialPartyId = overlay.partyId,
+                editingPayment = overlay.editingPayment,
                 isBusy = isBusy,
                 onSave = { dir, party, dt, amt, mode, refNo, invId, alloc, notes ->
                     viewModel.savePayment(dir, party, dt, amt, mode, refNo, invId, alloc, notes) {
+                        activeOverlay = ActiveOverlay.None
+                    }
+                },
+                onUpdate = { orig, party, dt, amt, mode, refNo, invId, alloc, notes, reason ->
+                    viewModel.editPayment(orig, party, dt, amt, mode, refNo, invId, alloc, notes, reason) {
                         activeOverlay = ActiveOverlay.None
                     }
                 },
@@ -304,6 +352,7 @@ private fun AuthenticatedWorkspace(
             ExpenseFormScreen(
                 strings = strings,
                 workspace = workspace,
+                editingExpense = overlay.editingExpense,
                 isBusy = isBusy,
                 onSave = { dt, cat, bucket, amt, mode, desc, partyName, inBatch, paidNow, payDt, payRef ->
                     viewModel.saveExpense(
@@ -324,6 +373,26 @@ private fun AuthenticatedWorkspace(
                         activeOverlay = ActiveOverlay.None
                     }
                 },
+                onUpdate = { orig, dt, cat, bucket, amt, mode, desc, partyId, partyName, inBatch, paidNow, payDt, payRef, reason ->
+                    viewModel.editExpense(
+                        original = orig,
+                        dateMillis = dt,
+                        category = cat,
+                        costBucket = bucket,
+                        amountPaise = amt,
+                        mode = mode,
+                        description = desc,
+                        partyId = partyId,
+                        partyName = partyName,
+                        includedInBatchCost = inBatch,
+                        paidNowPaise = paidNow,
+                        paymentDateMillis = payDt,
+                        paymentReference = payRef,
+                        reason = reason
+                    ) {
+                        activeOverlay = ActiveOverlay.None
+                    }
+                },
                 onClose = { activeOverlay = ActiveOverlay.None }
             )
             return
@@ -336,6 +405,7 @@ private fun AuthenticatedWorkspace(
                 cashBankEstimate = cashBankEstimate,
                 themeMode = themeMode,
                 onChangeThemeMode = onChangeThemeMode,
+                onCustomizeDashboard = { showCustomizeDashboard = true },
                 isOwner = isOwner,
                 isBusy = isBusy,
                 onUpdateSettings = { updates, msg -> viewModel.updateBusinessSettings(updates, msg) },
@@ -434,11 +504,13 @@ private fun AuthenticatedWorkspace(
                             metrics = homeMetrics,
                             recentActivity = recentActivity,
                             canWrite = canWrite,
+                            dashboardPanels = dashboardPanels,
+                            onOpenCustomizeDashboard = { showCustomizeDashboard = true },
                             onAddPurchase = { activeOverlay = ActiveOverlay.Purchase() },
                             onAddSale = { activeOverlay = ActiveOverlay.Sale() },
                             onAddPacking = { activeOverlay = ActiveOverlay.Packing() },
                             onAddPayment = { activeOverlay = ActiveOverlay.Payment() },
-                            onAddExpense = { activeOverlay = ActiveOverlay.Expense },
+                            onAddExpense = { activeOverlay = ActiveOverlay.Expense() },
                             onOpenActivityDetail = { homeDetailItem = it },
                             onOpenEntriesTab = {
                                 entriesInitialFilter = "ALL"
@@ -462,7 +534,23 @@ private fun AuthenticatedWorkspace(
                             canWrite = canWrite,
                             initialTypeFilter = entriesInitialFilter,
                             onRepeatPurchase = { activeOverlay = ActiveOverlay.Purchase(repeatFrom = it) },
+                            onEditPurchase = { activeOverlay = ActiveOverlay.Purchase(editingPurchase = it) },
                             onRepeatSale = { activeOverlay = ActiveOverlay.Sale(repeatFrom = it) },
+                            onEditSale = { activeOverlay = ActiveOverlay.Sale(editingSale = it) },
+                            onEditExpense = { activeOverlay = ActiveOverlay.Expense(editingExpense = it) },
+                            onEditPayment = { activeOverlay = ActiveOverlay.Payment(editingPayment = it) },
+                            onEditExpensePayment = { orig, exp, amt, dt, mode, refNo, desc, reason ->
+                                viewModel.editExpensePayment(orig, exp, amt, dt, mode, refNo, desc, reason)
+                            },
+                            onEditReturn = { orig, party, linkedId, prod, dt, grams, pkts, amt, retReason, editReason ->
+                                viewModel.editReturn(orig, party, linkedId, prod, dt, grams, pkts, amt, retReason, editReason)
+                            },
+                            onEditStockAdjustment = { orig, st, prod, dt, gDelta, pDelta, cost, adjReason, editReason ->
+                                viewModel.editStockAdjustment(orig, st, prod, dt, gDelta, pDelta, cost, adjReason, editReason)
+                            },
+                            onEditCashFlow = { orig, ft, acc, dt, amt, notes, editReason ->
+                                viewModel.editCashFlow(orig, ft, acc, dt, amt, notes, editReason)
+                            },
                             onEditPackingBatch = { batch -> activeOverlay = ActiveOverlay.Packing(editingBatch = batch) },
                             onPayExpense = { exp, existingPaid, amt, dt, mode, refNo, desc ->
                                 viewModel.payExpense(exp, existingPaid, amt, dt, mode, refNo, desc)
@@ -470,7 +558,8 @@ private fun AuthenticatedWorkspace(
                             onResolveLegacyExpense = { exp, markAsPaid, mode, dt ->
                                 viewModel.resolveLegacyExpense(exp, markAsPaid, mode, dt)
                             },
-                            onReverseEntry = { col, id, reason -> viewModel.reverseEntry(col, id, reason) }
+                            onReverseEntry = { col, id, reason -> viewModel.reverseEntry(col, id, reason) },
+                            onRestoreEntry = { col, id, reason -> viewModel.restoreEntry(col, id, reason) }
                         )
 
                         MainTab.PARTIES -> PartiesScreen(
@@ -545,7 +634,27 @@ private fun AuthenticatedWorkspace(
                 ExportManager.shareFile(context, pdf, "application/pdf", "Share Invoice ${sale.invoiceNumber}")
             },
             onRepeatPurchase = { homeDetailItem = null; activeOverlay = ActiveOverlay.Purchase(repeatFrom = it) },
+            onEditPurchase = { homeDetailItem = null; activeOverlay = ActiveOverlay.Purchase(editingPurchase = it) },
             onRepeatSale = { homeDetailItem = null; activeOverlay = ActiveOverlay.Sale(repeatFrom = it) },
+            onEditSale = { homeDetailItem = null; activeOverlay = ActiveOverlay.Sale(editingSale = it) },
+            onEditExpense = { homeDetailItem = null; activeOverlay = ActiveOverlay.Expense(editingExpense = it) },
+            onEditPayment = { homeDetailItem = null; activeOverlay = ActiveOverlay.Payment(editingPayment = it) },
+            onEditExpensePayment = { orig, exp, amt, dt, mode, refNo, desc, reason ->
+                homeDetailItem = null
+                viewModel.editExpensePayment(orig, exp, amt, dt, mode, refNo, desc, reason)
+            },
+            onEditReturn = { orig, party, linkedId, prod, dt, grams, pkts, amt, retReason, editReason ->
+                homeDetailItem = null
+                viewModel.editReturn(orig, party, linkedId, prod, dt, grams, pkts, amt, retReason, editReason)
+            },
+            onEditStockAdjustment = { orig, st, prod, dt, gDelta, pDelta, cost, adjReason, editReason ->
+                homeDetailItem = null
+                viewModel.editStockAdjustment(orig, st, prod, dt, gDelta, pDelta, cost, adjReason, editReason)
+            },
+            onEditCashFlow = { orig, ft, acc, dt, amt, notes, editReason ->
+                homeDetailItem = null
+                viewModel.editCashFlow(orig, ft, acc, dt, amt, notes, editReason)
+            },
             onEditPackingBatch = { batch ->
                 homeDetailItem = null
                 activeOverlay = ActiveOverlay.Packing(editingBatch = batch)
@@ -561,6 +670,10 @@ private fun AuthenticatedWorkspace(
             onReverse = { col, id, reason ->
                 homeDetailItem = null
                 viewModel.reverseEntry(col, id, reason)
+            },
+            onRestore = { col, id, reason ->
+                homeDetailItem = null
+                viewModel.restoreEntry(col, id, reason)
             },
             onDismiss = { homeDetailItem = null }
         )
