@@ -65,8 +65,10 @@ fun SaleFormScreen(
         calc: SaleCalcResult,
         paymentMode: PaymentMode,
         negativeStockOverride: Boolean,
-        notes: String
-    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+        notes: String,
+        rawVariantId: String,
+        rawVariantName: String
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
     onUpdatePacked: (
         original: SaleRecord,
         retailer: PartyRecord,
@@ -88,8 +90,10 @@ fun SaleFormScreen(
         paymentMode: PaymentMode,
         negativeStockOverride: Boolean,
         notes: String,
-        reason: String
-    ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
+        reason: String,
+        rawVariantId: String,
+        rawVariantName: String
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _ -> },
     onClose: () -> Unit
 ) {
     BackHandler(onBack = onClose)
@@ -180,10 +184,46 @@ fun SaleFormScreen(
         }
     }
 
+    val rawVariants = remember(biz, workspace.rawVariants, prefill) {
+        AccountingEngine.resolveRawVariants(biz, workspace.rawVariants)
+            .filter { it.active || it.id == prefill?.rawVariantId }
+    }
+    var selectedRawVariantId by remember {
+        mutableStateOf(
+            prefill?.rawVariantId?.takeIf { it.isNotBlank() }
+                ?: rawVariants.firstOrNull()?.id
+                ?: RawMaterialVariantRecord.DEFAULT_VARIANT_ID
+        )
+    }
+    val selectedRawVariant = rawVariants.firstOrNull { it.id == selectedRawVariantId }
+
     val rawQtyGrams = Formatters.parseWeightToGrams(rawQtyText, rawUnit) ?: 0L
     val rawRateInputPaise = Formatters.parseRupeesToPaise(rawRateText) ?: 0L
 
-    val effectiveRawAvailable = availableRawGrams + (editingSale?.takeIf { SaleType.fromRaw(it.saleType) == SaleType.RAW }?.rawQuantityGrams ?: 0L)
+    val selectedVariantRawAvailable = remember(
+        biz, selectedRawVariantId, selectedRawVariant, workspace.purchases, workspace.packingBatches, workspace.sales, workspace.returns, workspace.movements, editingSale
+    ) {
+        if (rawVariants.size <= 1) {
+            availableRawGrams + (editingSale?.takeIf { SaleType.fromRaw(it.saleType) == SaleType.RAW }?.rawQuantityGrams ?: 0L)
+        } else {
+            val ownOldGrams = if (
+                editingSale != null &&
+                SaleType.fromRaw(editingSale.saleType) == SaleType.RAW &&
+                RawMaterialVariantRecord.normalizeId(editingSale.rawVariantId) == RawMaterialVariantRecord.normalizeId(selectedRawVariantId)
+            ) editingSale.rawQuantityGrams else 0L
+            AccountingEngine.computeRawStockSummary(
+                business = biz,
+                purchases = workspace.purchases,
+                packingBatches = workspace.packingBatches,
+                returns = workspace.returns,
+                movements = workspace.movements,
+                sales = workspace.sales,
+                rawVariantId = selectedRawVariantId,
+                rawVariant = selectedRawVariant
+            ).availableGrams + ownOldGrams
+        }
+    }
+    val effectiveRawAvailable = selectedVariantRawAvailable
     val insufficientMessages = remember(saleType, saleItems, stockByProduct, rawQtyGrams, effectiveRawAvailable, editingSale) {
         if (saleType == SaleType.RAW) {
             if (rawQtyGrams > effectiveRawAvailable) {
@@ -269,10 +309,26 @@ fun SaleFormScreen(
             DateSelectorField(label = strings.date, dateMillis = dateMillis, onDateSelected = { dateMillis = it })
 
             if (saleType == SaleType.RAW) {
+                if (rawVariants.size > 1) {
+                    Text("Raw Material Variant", style = MaterialTheme.typography.labelLarge)
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        rawVariants.forEach { rv ->
+                            FilterChip(
+                                selected = selectedRawVariantId == rv.id,
+                                onClick = { selectedRawVariantId = rv.id },
+                                label = { Text(rv.name) }
+                            )
+                        }
+                    }
+                }
                 KhataCard(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Available Raw Stock", style = MaterialTheme.typography.bodyMedium)
-                        Text(Formatters.formatWeight(availableRawGrams), style = NumericBodyStyle, color = HarvestGreen)
+                        Text(
+                            if (rawVariants.size > 1) "Available (${selectedRawVariant?.name ?: "Raw"})" else "Available Raw Stock",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(Formatters.formatWeight(effectiveRawAvailable), style = NumericBodyStyle, color = HarvestGreen)
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -478,12 +534,16 @@ fun SaleFormScreen(
                         showNegStockDialog = true
                     } else if (editingSale != null) {
                         if (saleType == SaleType.RAW) {
-                            onUpdateRaw(editingSale, ret, dateMillis, rawRateBasis, rawRateInputPaise, calc, paymentMode, false, notes.trim(), editReason.trim())
+                            val rvId = if (selectedRawVariant == null || selectedRawVariant.isDefault) "" else selectedRawVariant.id
+                            val rvName = selectedRawVariant?.name ?: "Raw Mungfali"
+                            onUpdateRaw(editingSale, ret, dateMillis, rawRateBasis, rawRateInputPaise, calc, paymentMode, false, notes.trim(), editReason.trim(), rvId, rvName)
                         } else {
                             onUpdatePacked(editingSale, ret, dateMillis, saleItems, calc, paymentMode, false, notes.trim(), editReason.trim())
                         }
                     } else if (saleType == SaleType.RAW) {
-                        onSaveRaw(ret, dateMillis, rawRateBasis, rawRateInputPaise, calc, paymentMode, false, notes.trim())
+                        val rvId = if (selectedRawVariant == null || selectedRawVariant.isDefault) "" else selectedRawVariant.id
+                        val rvName = selectedRawVariant?.name ?: "Raw Mungfali"
+                        onSaveRaw(ret, dateMillis, rawRateBasis, rawRateInputPaise, calc, paymentMode, false, notes.trim(), rvId, rvName)
                     } else {
                         onSave(ret, dateMillis, saleItems, calc, paymentMode, false, notes.trim())
                     }
@@ -529,12 +589,16 @@ fun SaleFormScreen(
                     showNegStockDialog = false
                     if (editingSale != null) {
                         if (saleType == SaleType.RAW) {
-                            onUpdateRaw(editingSale, selectedRetailer, dateMillis, rawRateBasis, rawRateInputPaise, calc, paymentMode, true, notes.trim(), editReason.trim())
+                            val rvId = if (selectedRawVariant == null || selectedRawVariant.isDefault) "" else selectedRawVariant.id
+                            val rvName = selectedRawVariant?.name ?: "Raw Mungfali"
+                            onUpdateRaw(editingSale, selectedRetailer, dateMillis, rawRateBasis, rawRateInputPaise, calc, paymentMode, true, notes.trim(), editReason.trim(), rvId, rvName)
                         } else {
                             onUpdatePacked(editingSale, selectedRetailer, dateMillis, saleItems, calc, paymentMode, true, notes.trim(), editReason.trim())
                         }
                     } else if (saleType == SaleType.RAW) {
-                        onSaveRaw(selectedRetailer, dateMillis, rawRateBasis, rawRateInputPaise, calc, paymentMode, true, notes.trim())
+                        val rvId = if (selectedRawVariant == null || selectedRawVariant.isDefault) "" else selectedRawVariant.id
+                        val rvName = selectedRawVariant?.name ?: "Raw Mungfali"
+                        onSaveRaw(selectedRetailer, dateMillis, rawRateBasis, rawRateInputPaise, calc, paymentMode, true, notes.trim(), rvId, rvName)
                     } else {
                         onSave(selectedRetailer, dateMillis, saleItems, calc, paymentMode, true, notes.trim())
                     }

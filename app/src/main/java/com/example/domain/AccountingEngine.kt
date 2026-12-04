@@ -237,7 +237,9 @@ object AccountingEngine {
         labourCostPaise: Long,
         otherPackingCostPaise: Long,
         selectedLotPurchaseId: String? = null,
-        useBatchRawCostOverride: Boolean = false
+        useBatchRawCostOverride: Boolean = false,
+        rawVariantId: String? = null,
+        rawVariant: RawMaterialVariantRecord? = null
     ): PackingCalcResult {
         val validInputs = variantInputs.filter { it.packetsProduced > 0L || it.defectivePackets > 0L }
         val safeGrossIssued = maxOf(0L, grossIssuedRawGrams)
@@ -262,7 +264,9 @@ object AccountingEngine {
             packingBatches = packingBatches,
             sales = sales,
             returns = returns,
-            movements = movements
+            movements = movements,
+            rawVariantId = rawVariantId,
+            rawVariant = rawVariant
         )
         val method = CostingMethod.fromRaw(business.costingMethod)
         val fifoRawMaterialCostPaise = InventoryCostingEngine.consumeRawCost(
@@ -446,7 +450,9 @@ object AccountingEngine {
         sales: List<SaleRecord>,
         returns: List<ReturnRecord>,
         movements: List<InventoryMovementRecord>,
-        rawQuantityGrams: Long
+        rawQuantityGrams: Long,
+        rawVariantId: String? = null,
+        rawVariant: RawMaterialVariantRecord? = null
     ): Long {
         if (rawQuantityGrams <= 0L) return 0L
         val method = CostingMethod.fromRaw(business.costingMethod)
@@ -456,9 +462,62 @@ object AccountingEngine {
             packingBatches = packingBatches,
             sales = sales,
             returns = returns,
-            movements = movements
+            movements = movements,
+            rawVariantId = rawVariantId,
+            rawVariant = rawVariant
         )
         return InventoryCostingEngine.consumeRawCost(layers, rawQuantityGrams, method, null)
+    }
+
+    fun resolveRawVariants(
+        business: Business,
+        rawVariants: List<RawMaterialVariantRecord>
+    ): List<RawMaterialVariantRecord> {
+        val hasDefault = rawVariants.any { it.isDefault || it.id == RawMaterialVariantRecord.DEFAULT_VARIANT_ID }
+        return if (hasDefault) {
+            rawVariants
+        } else {
+            val defaultVariant = RawMaterialVariantRecord(
+                id = RawMaterialVariantRecord.DEFAULT_VARIANT_ID,
+                businessId = business.id,
+                memberUids = business.memberUids,
+                name = "Raw Mungfali (Default)",
+                defaultUnit = business.defaultWeightUnit,
+                openingStockGrams = business.openingRawStockGrams,
+                openingStockValuePaise = business.openingRawStockValuePaise,
+                active = true,
+                isDefault = true
+            )
+            listOf(defaultVariant) + rawVariants
+        }
+    }
+
+    fun computeRawVariantStockList(
+        business: Business,
+        rawVariants: List<RawMaterialVariantRecord>,
+        purchases: List<PurchaseRecord>,
+        packingBatches: List<PackingBatchRecord>,
+        returns: List<ReturnRecord>,
+        movements: List<InventoryMovementRecord>,
+        upToMillis: Long = Long.MAX_VALUE,
+        sales: List<SaleRecord> = emptyList()
+    ): List<RawVariantStockSummary> {
+        return resolveRawVariants(business, rawVariants).map { variant ->
+            RawVariantStockSummary(
+                variant = variant,
+                summary = computeRawStockSummary(
+                    business = business,
+                    purchases = purchases,
+                    packingBatches = packingBatches,
+                    returns = returns,
+                    movements = movements,
+                    upToMillis = upToMillis,
+                    sales = sales,
+                    rawVariantId = variant.id,
+                    rawVariant = variant
+                )
+            )
+        }
     }
 
     fun computeRawStockSummary(
@@ -468,30 +527,53 @@ object AccountingEngine {
         returns: List<ReturnRecord>,
         movements: List<InventoryMovementRecord>,
         upToMillis: Long = Long.MAX_VALUE,
-        sales: List<SaleRecord> = emptyList()
+        sales: List<SaleRecord> = emptyList(),
+        rawVariantId: String? = null,
+        rawVariant: RawMaterialVariantRecord? = null
     ): RawStockSummary {
-        val validPurchases = purchases.filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && it.dateMillis <= upToMillis }
-        val validBatches = packingBatches.filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && it.dateMillis <= upToMillis }
+        val targetVariantId = rawVariantId?.let { RawMaterialVariantRecord.normalizeId(it) }
+        val validPurchases = purchases.filter {
+            EntryStatus.fromRaw(it.status) == EntryStatus.POSTED &&
+                it.dateMillis <= upToMillis &&
+                (targetVariantId == null || RawMaterialVariantRecord.normalizeId(it.rawVariantId) == targetVariantId)
+        }
+        val validBatches = packingBatches.filter {
+            EntryStatus.fromRaw(it.status) == EntryStatus.POSTED &&
+                it.dateMillis <= upToMillis &&
+                (targetVariantId == null || RawMaterialVariantRecord.normalizeId(it.rawVariantId) == targetVariantId)
+        }
         val validRawSales = sales.filter {
             EntryStatus.fromRaw(it.status) == EntryStatus.POSTED &&
                 SaleType.fromRaw(it.saleType) == SaleType.RAW &&
-                it.dateMillis <= upToMillis
+                it.dateMillis <= upToMillis &&
+                (targetVariantId == null || RawMaterialVariantRecord.normalizeId(it.rawVariantId) == targetVariantId)
         }
         val validPurchaseReturns = returns.filter {
             EntryStatus.fromRaw(it.status) == EntryStatus.POSTED &&
                 ReturnType.fromRaw(it.returnType) == ReturnType.PURCHASE_RETURN &&
-                it.dateMillis <= upToMillis
+                it.dateMillis <= upToMillis &&
+                (targetVariantId == null || RawMaterialVariantRecord.normalizeId(it.rawVariantId) == targetVariantId)
         }
         val validRawSaleReturns = returns.filter {
             EntryStatus.fromRaw(it.status) == EntryStatus.POSTED &&
                 ReturnType.fromRaw(it.returnType) == ReturnType.RAW_SALE_RETURN &&
-                it.dateMillis <= upToMillis
+                it.dateMillis <= upToMillis &&
+                (targetVariantId == null || RawMaterialVariantRecord.normalizeId(it.rawVariantId) == targetVariantId)
         }
         val validAdjustments = movements.filter {
             EntryStatus.fromRaw(it.status) == EntryStatus.POSTED &&
                 StockType.fromRaw(it.stockType) == StockType.RAW &&
                 MovementType.fromRaw(it.movementType) == MovementType.STOCK_ADJUSTMENT &&
-                it.dateMillis <= upToMillis
+                it.dateMillis <= upToMillis &&
+                (targetVariantId == null || RawMaterialVariantRecord.normalizeId(it.productId) == targetVariantId)
+        }
+
+        val openingGrams = when {
+            targetVariantId == null || targetVariantId == RawMaterialVariantRecord.DEFAULT_VARIANT_ID -> {
+                if (rawVariant != null && rawVariant.openingStockGrams > 0L) rawVariant.openingStockGrams
+                else business.openingRawStockGrams
+            }
+            else -> rawVariant?.openingStockGrams ?: 0L
         }
 
         val purchased = validPurchases.sumOf { it.acceptedGrams }
@@ -501,7 +583,7 @@ object AccountingEngine {
         val rawSaleReturned = validRawSaleReturns.sumOf { it.quantityGrams }
         val purchaseReturned = validPurchaseReturns.sumOf { it.quantityGrams }
         val adjusted = validAdjustments.sumOf { it.quantityGramsDelta }
-        val available = business.openingRawStockGrams + purchased - consumedInPacking - rawSold + rawSaleReturned - purchaseReturned + adjusted
+        val available = openingGrams + purchased - consumedInPacking - rawSold + rawSaleReturned - purchaseReturned + adjusted
 
         val layers = InventoryCostingEngine.buildRemainingRawLayers(
             business = business,
@@ -510,7 +592,9 @@ object AccountingEngine {
             sales = validRawSales,
             returns = validPurchaseReturns + validRawSaleReturns,
             movements = validAdjustments,
-            upToMillis = upToMillis
+            upToMillis = upToMillis,
+            rawVariantId = rawVariantId,
+            rawVariant = rawVariant
         )
         val valuation = layers.fold(BigDecimal.ZERO) { acc, l ->
             if (l.remainingGrams > 0L) acc.add(l.costPerGramPaise.multiply(BigDecimal(l.remainingGrams))) else acc
@@ -522,7 +606,7 @@ object AccountingEngine {
         } else 0L
 
         return RawStockSummary(
-            openingGrams = business.openingRawStockGrams,
+            openingGrams = openingGrams,
             purchasedGrams = purchased,
             consumedInPackingGrams = consumedInPacking,
             rawSoldGrams = rawSold,

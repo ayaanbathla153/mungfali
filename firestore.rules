@@ -45,21 +45,11 @@ service cloud.firestore {
       return arr is list && arr.size() <= maxSize && (arr.size() == 0 || arr[0] is string);
     }
 
-    function isBusinessMember(businessId) {
+    function isBusinessOwner(businessId) {
       let bizPath = /databases/$(database)/documents/businesses/$(businessId);
       return isSignedIn() &&
         exists(bizPath) &&
-        request.auth.uid in get(bizPath).data.memberUids;
-    }
-
-    function isBusinessAdmin(businessId) {
-      let bizPath = /databases/$(database)/documents/businesses/$(businessId);
-      return isSignedIn() &&
-        exists(bizPath) && (
-          request.auth.uid == get(bizPath).data.ownerUid ||
-          ('adminUids' in get(bizPath).data &&
-           request.auth.uid in get(bizPath).data.adminUids)
-        );
+        request.auth.uid == get(bizPath).data.ownerUid;
     }
 
     function hasValidAuditBase(data, businessId) {
@@ -185,6 +175,17 @@ service cloud.firestore {
         data.active is bool;
     }
 
+    function isValidRawVariant(data, businessId) {
+      return hasValidAuditBase(data, businessId) &&
+        isNonEmptyString(data.name, 120) &&
+        data.defaultUnit in ['KG', 'QUINTAL'] &&
+        data.openingStockGrams is int && data.openingStockGrams >= 0 &&
+        data.openingStockValuePaise is int && data.openingStockValuePaise >= 0 &&
+        isOptString(data, 'notes', 300) &&
+        data.active is bool &&
+        (!('isDefault' in data) || data.isDefault is bool);
+    }
+
     function isValidProduct(data, businessId) {
       return hasValidAuditBase(data, businessId) &&
         isNonEmptyString(data.name, 120) &&
@@ -205,6 +206,8 @@ service cloud.firestore {
         isOptString(data, 'billNumber', 64) &&
         isNonEmptyString(data.supplierId, 128) &&
         isNonEmptyString(data.supplierName, 120) &&
+        isOptString(data, 'rawVariantId', 128) &&
+        isOptString(data, 'rawVariantName', 120) &&
         data.dateMillis is int && data.dateMillis > 0 &&
         data.grossGrams is int && data.grossGrams > 0 &&
         data.deductionGrams is int && data.deductionGrams >= 0 &&
@@ -234,6 +237,8 @@ service cloud.firestore {
         isOptString(data, 'batchCode', 64) &&
         data.dateMillis is int && data.dateMillis > 0 &&
         isOptString(data, 'rawLotPurchaseId', 128) &&
+        isOptString(data, 'rawVariantId', 128) &&
+        isOptString(data, 'rawVariantName', 120) &&
         data.rawConsumedGrams is int && data.rawConsumedGrams > 0 &&
         isNonEmptyString(data.productId, 128) &&
         isNonEmptyString(data.productName, 120) &&
@@ -275,6 +280,8 @@ service cloud.firestore {
         data.items is list && data.items.size() <= 30 &&
         ((('saleType' in data) && data.saleType == 'RAW') ? (data.rawQuantityGrams is int && data.rawQuantityGrams > 0 && data.totalWeightGrams > 0) : (data.items.size() >= 1 && data.totalPackets > 0)) &&
         (!('rawQuantityGrams' in data) || (data.rawQuantityGrams is int && data.rawQuantityGrams >= 0)) &&
+        isOptString(data, 'rawVariantId', 128) &&
+        isOptString(data, 'rawVariantName', 120) &&
         (!('rawRateBasis' in data) || data.rawRateBasis in ['PER_KG', 'PER_QUINTAL']) &&
         (!('rawRateInputPaise' in data) || (data.rawRateInputPaise is int && data.rawRateInputPaise >= 0)) &&
         (!('rawRatePerKgPaise' in data) || (data.rawRatePerKgPaise is int && data.rawRatePerKgPaise >= 0)) &&
@@ -375,6 +382,8 @@ service cloud.firestore {
         isNonEmptyString(data.partyId, 128) &&
         isNonEmptyString(data.partyName, 120) &&
         isOptString(data, 'linkedRecordId', 128) &&
+        isOptString(data, 'rawVariantId', 128) &&
+        isOptString(data, 'rawVariantName', 120) &&
         isOptString(data, 'productId', 128) &&
         isOptString(data, 'productName', 120) &&
         data.dateMillis is int && data.dateMillis > 0 &&
@@ -496,7 +505,7 @@ service cloud.firestore {
         incoming().keys().hasOnly(['businessId', 'businessName', 'createdByUid', 'status', 'expiresAtMillis', 'createdAt', 'updatedAt']) &&
         incoming().createdByUid == request.auth.uid &&
         incoming().status == 'ACTIVE' &&
-        isBusinessAdmin(incoming().businessId);
+        isBusinessOwner(incoming().businessId);
 
       allow update: if isSignedIn() &&
         isValidId(code) &&
@@ -504,16 +513,16 @@ service cloud.firestore {
         incoming().businessId == existing().businessId &&
         incoming().createdByUid == existing().createdByUid &&
         incoming().createdAt == existing().createdAt &&
-        isBusinessAdmin(existing().businessId) &&
+        isBusinessOwner(existing().businessId) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
 
-      allow delete: if isSignedIn() && isValidId(code) && isBusinessAdmin(existing().businessId);
+      allow delete: if isSignedIn() && isValidId(code) && isBusinessOwner(existing().businessId);
     }
 
     // --- ROOT BUSINESSES COLLECTION ---
     match /businesses/{businessId} {
-      allow get: if isSignedIn() && isValidId(businessId) && request.auth.uid in existing().memberUids;
-      allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+      allow get: if isSignedIn() && isValidId(businessId) && request.auth.uid == existing().ownerUid;
+      allow list: if isSignedIn() && request.auth.uid == existing().ownerUid;
 
       allow create: if isSignedIn() &&
         isValidId(businessId) &&
@@ -527,15 +536,15 @@ service cloud.firestore {
         isValidBusiness(incoming()) &&
         incoming().ownerUid == existing().ownerUid &&
         incoming().createdAt == existing().createdAt &&
-        (request.auth.uid == existing().ownerUid || ('adminUids' in existing() && request.auth.uid in existing().adminUids)) &&
+        request.auth.uid == existing().ownerUid &&
         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'address', 'phone', 'memberUids', 'adminUids', 'defaultWeightUnit', 'costingMethod', 'gstEnabled', 'gstin', 'defaultGstBasisPoints', 'openingRawStockGrams', 'openingRawStockValuePaise', 'openingCashPaise', 'openingBankPaise', 'openingBalancesAsOfMillis', 'allowNegativeStockOverride', 'language', 'expenseCategories', 'sheetsWebhookUrl', 'sheetsSpreadsheetId', 'activeSeasonId', 'overdueDaysThreshold', 'updatedAt']);
 
       allow delete: if false;
 
       // --- JOIN REQUESTS ---
       match /joinRequests/{requestUid} {
-        allow get: if isSignedIn() && isValidId(requestUid) && (request.auth.uid == requestUid || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow get: if isSignedIn() && isValidId(requestUid) && (request.auth.uid == requestUid || isBusinessOwner(businessId));
+        allow list: if isBusinessOwner(businessId);
 
         allow create: if isSignedIn() &&
           isValidId(requestUid) &&
@@ -548,12 +557,11 @@ service cloud.firestore {
           get(/databases/$(database)/documents/pairingCodes/$(incoming().code)).data.businessId == businessId &&
           get(/databases/$(database)/documents/pairingCodes/$(incoming().code)).data.status == 'ACTIVE';
 
-        allow update: if isSignedIn() &&
-          isValidId(requestUid) &&
+        allow update: if isValidId(requestUid) &&
+          isBusinessOwner(businessId) &&
           isValidJoinRequest(incoming(), businessId) &&
           incoming().requesterUid == existing().requesterUid &&
           incoming().createdAt == existing().createdAt &&
-          isBusinessAdmin(businessId) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'memberUids', 'updatedAt']);
 
         allow delete: if false;
@@ -561,23 +569,21 @@ service cloud.firestore {
 
       // --- MEMBERS ---
       match /members/{memberId} {
-        allow get: if isSignedIn() && isValidId(memberId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow get: if isValidId(memberId) && isBusinessOwner(businessId);
+        allow list: if isBusinessOwner(businessId);
 
-        allow create: if isSignedIn() &&
-          isValidId(memberId) &&
+        allow create: if isValidId(memberId) &&
+          isBusinessOwner(businessId) &&
           isValidMember(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'name', 'role', 'pinHash', 'active', 'linkedUid', 'registeredDevices', 'createdByUid', 'createdAt', 'updatedAt']) &&
-          isBusinessAdmin(businessId);
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'name', 'role', 'pinHash', 'active', 'linkedUid', 'registeredDevices', 'createdByUid', 'createdAt', 'updatedAt']);
 
-        allow update: if isSignedIn() &&
-          isValidId(memberId) &&
+        allow update: if isValidId(memberId) &&
+          isBusinessOwner(businessId) &&
           isValidMember(incoming(), businessId) &&
           incoming().businessId == existing().businessId &&
           incoming().createdByUid == existing().createdByUid &&
           incoming().createdAt == existing().createdAt &&
-          isBusinessAdmin(businessId) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'pinHash', 'active', 'linkedUid', 'registeredDevices', 'memberUids', 'updatedAt']);
 
         allow delete: if false;
@@ -585,49 +591,45 @@ service cloud.firestore {
 
       // --- DEVICES ---
       match /devices/{deviceId} {
-        allow get: if isSignedIn() && isValidId(deviceId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow get: if isValidId(deviceId) && isBusinessOwner(businessId);
+        allow list: if isBusinessOwner(businessId);
 
-        allow create: if isSignedIn() &&
-          isValidId(deviceId) &&
+        allow create: if isValidId(deviceId) &&
+          isBusinessOwner(businessId) &&
           isValidDevice(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'deviceName', 'linkedUid', 'lastMemberId', 'lastMemberName', 'active', 'createdByUid', 'createdAt', 'updatedAt']) &&
-          isBusinessMember(businessId);
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'deviceName', 'linkedUid', 'lastMemberId', 'lastMemberName', 'active', 'createdByUid', 'createdAt', 'updatedAt']);
 
-        allow update: if isSignedIn() &&
-          isValidId(deviceId) &&
+        allow update: if isValidId(deviceId) &&
+          isBusinessOwner(businessId) &&
           isValidDevice(incoming(), businessId) &&
           incoming().businessId == existing().businessId &&
           incoming().createdByUid == existing().createdByUid &&
-          incoming().createdAt == existing().createdAt && (
-            (isBusinessAdmin(businessId) && incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'lastMemberId', 'lastMemberName', 'active', 'memberUids', 'updatedAt'])) ||
-            (isBusinessMember(businessId) && existing().linkedUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'lastMemberId', 'lastMemberName', 'updatedAt']))
-          );
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'lastMemberId', 'lastMemberName', 'active', 'memberUids', 'updatedAt']);
 
         allow delete: if false;
       }
 
       // --- SUPPLIERS ---
       match /suppliers/{supplierId} {
-        allow get: if isSignedIn() && isValidId(supplierId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow get: if isValidId(supplierId) && isBusinessOwner(businessId);
+        allow list: if isBusinessOwner(businessId);
 
-        allow create: if isSignedIn() &&
-          isValidId(supplierId) &&
+        allow create: if isValidId(supplierId) &&
+          isBusinessOwner(businessId) &&
           isValidParty(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'name', 'phone', 'address', 'location', 'gstin', 'openingBalancePaise', 'notes', 'active', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
-          isBusinessMember(businessId);
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'name', 'phone', 'address', 'location', 'gstin', 'openingBalancePaise', 'notes', 'active', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']);
 
-        allow update: if isSignedIn() &&
-          isValidId(supplierId) &&
+        allow update: if isValidId(supplierId) &&
+          isBusinessOwner(businessId) &&
           isValidParty(incoming(), businessId) &&
           incoming().businessId == existing().businessId &&
           incoming().createdByUid == existing().createdByUid &&
           incoming().createdAt == existing().createdAt && (
-            (isBusinessAdmin(businessId) && isMemberSyncUpdate()) ||
-            (isBusinessMember(businessId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'location', 'gstin', 'openingBalancePaise', 'notes', 'active', 'updatedAt']))
+            isMemberSyncUpdate() ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'location', 'gstin', 'openingBalancePaise', 'notes', 'active', 'updatedAt'])
           );
 
         allow delete: if false;
@@ -635,24 +637,47 @@ service cloud.firestore {
 
       // --- RETAILERS ---
       match /retailers/{retailerId} {
-        allow get: if isSignedIn() && isValidId(retailerId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow get: if isValidId(retailerId) && isBusinessOwner(businessId);
+        allow list: if isBusinessOwner(businessId);
 
-        allow create: if isSignedIn() &&
-          isValidId(retailerId) &&
+        allow create: if isValidId(retailerId) &&
+          isBusinessOwner(businessId) &&
           isValidParty(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'name', 'phone', 'address', 'location', 'gstin', 'openingBalancePaise', 'notes', 'active', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
-          isBusinessMember(businessId);
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'name', 'phone', 'address', 'location', 'gstin', 'openingBalancePaise', 'notes', 'active', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']);
 
-        allow update: if isSignedIn() &&
-          isValidId(retailerId) &&
+        allow update: if isValidId(retailerId) &&
+          isBusinessOwner(businessId) &&
           isValidParty(incoming(), businessId) &&
           incoming().businessId == existing().businessId &&
           incoming().createdByUid == existing().createdByUid &&
           incoming().createdAt == existing().createdAt && (
-            (isBusinessAdmin(businessId) && isMemberSyncUpdate()) ||
-            (isBusinessMember(businessId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'location', 'gstin', 'openingBalancePaise', 'notes', 'active', 'updatedAt']))
+            isMemberSyncUpdate() ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'location', 'gstin', 'openingBalancePaise', 'notes', 'active', 'updatedAt'])
+          );
+
+        allow delete: if false;
+      }
+
+      // --- RAW MATERIAL VARIANTS ---
+      match /rawVariants/{variantId} {
+        allow get: if isValidId(variantId) && isBusinessOwner(businessId);
+        allow list: if isBusinessOwner(businessId);
+
+        allow create: if isValidId(variantId) &&
+          isBusinessOwner(businessId) &&
+          isValidRawVariant(incoming(), businessId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'name', 'defaultUnit', 'openingStockGrams', 'openingStockValuePaise', 'notes', 'active', 'isDefault', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']);
+
+        allow update: if isValidId(variantId) &&
+          isBusinessOwner(businessId) &&
+          isValidRawVariant(incoming(), businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt && (
+            isMemberSyncUpdate() ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'defaultUnit', 'openingStockGrams', 'openingStockValuePaise', 'notes', 'active', 'isDefault', 'updatedAt'])
           );
 
         allow delete: if false;
@@ -660,49 +685,46 @@ service cloud.firestore {
 
       // --- PRODUCTS ---
       match /products/{productId} {
-        allow get: if isSignedIn() && isValidId(productId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow get: if isValidId(productId) && isBusinessOwner(businessId);
+        allow list: if isBusinessOwner(businessId);
 
-        allow create: if isSignedIn() &&
-          isValidId(productId) &&
+        allow create: if isValidId(productId) &&
+          isBusinessOwner(businessId) &&
           isValidProduct(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'name', 'category', 'packetWeightGrams', 'packagingType', 'defaultRawMaterialCostPerPacketPaise', 'packagingCostPerPacketPaise', 'defaultLabourCostPerPacketPaise', 'defaultSellingRatePaise', 'openingPackets', 'openingCostPerPacketPaise', 'active', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
-          isBusinessMember(businessId);
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'name', 'category', 'packetWeightGrams', 'packagingType', 'defaultRawMaterialCostPerPacketPaise', 'packagingCostPerPacketPaise', 'defaultLabourCostPerPacketPaise', 'defaultSellingRatePaise', 'openingPackets', 'openingCostPerPacketPaise', 'active', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']);
 
-        allow update: if isSignedIn() &&
-          isValidId(productId) &&
+        allow update: if isValidId(productId) &&
+          isBusinessOwner(businessId) &&
           isValidProduct(incoming(), businessId) &&
           incoming().businessId == existing().businessId &&
           incoming().createdByUid == existing().createdByUid &&
           incoming().createdAt == existing().createdAt && (
-            (isBusinessAdmin(businessId) && isMemberSyncUpdate()) ||
-            (isBusinessMember(businessId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'packetWeightGrams', 'packagingType', 'defaultRawMaterialCostPerPacketPaise', 'packagingCostPerPacketPaise', 'defaultLabourCostPerPacketPaise', 'defaultSellingRatePaise', 'openingPackets', 'openingCostPerPacketPaise', 'active', 'updatedAt']))
+            isMemberSyncUpdate() ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'packetWeightGrams', 'packagingType', 'defaultRawMaterialCostPerPacketPaise', 'packagingCostPerPacketPaise', 'defaultLabourCostPerPacketPaise', 'defaultSellingRatePaise', 'openingPackets', 'openingCostPerPacketPaise', 'active', 'updatedAt'])
           );
 
         allow delete: if false;
       }
 
-      // --- PURCHASES (Append-only; Owner can reverse) ---
+      // --- PURCHASES (Append-only; Owner can edit/reverse/restore) ---
       match /purchases/{purchaseId} {
-        allow get: if isSignedIn() && isValidId(purchaseId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow get: if isValidId(purchaseId) && isBusinessOwner(businessId);
+        allow list: if isBusinessOwner(businessId);
 
-        allow create: if isSignedIn() &&
-          isValidId(purchaseId) &&
+        allow create: if isValidId(purchaseId) &&
+          isBusinessOwner(businessId) &&
           isValidPurchase(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
           incoming().status == 'POSTED' &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'billNumber', 'supplierId', 'supplierName', 'dateMillis', 'grossGrams', 'deductionGrams', 'acceptedGrams', 'inputUnit', 'rateBasis', 'rateInputPaise', 'ratePerKgPaise', 'bagCount', 'basicAmountPaise', 'additionalCostPaise', 'additionalCostPaidSeparately', 'discountPaise', 'finalAmountPaise', 'landedCostPaise', 'paidNowPaise', 'paymentMode', 'notes', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
-          isBusinessMember(businessId);
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'billNumber', 'supplierId', 'supplierName', 'rawVariantId', 'rawVariantName', 'dateMillis', 'grossGrams', 'deductionGrams', 'acceptedGrams', 'inputUnit', 'rateBasis', 'rateInputPaise', 'ratePerKgPaise', 'bagCount', 'basicAmountPaise', 'additionalCostPaise', 'additionalCostPaidSeparately', 'discountPaise', 'finalAmountPaise', 'landedCostPaise', 'paidNowPaise', 'paymentMode', 'notes', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']);
 
-        allow update: if isSignedIn() &&
-          isValidId(purchaseId) &&
+        allow update: if isValidId(purchaseId) &&
+          isBusinessOwner(businessId) &&
           isValidPurchase(incoming(), businessId) &&
           incoming().businessId == existing().businessId &&
           incoming().createdByUid == existing().createdByUid &&
-          incoming().createdAt == existing().createdAt &&
-          isBusinessAdmin(businessId) && (
+          incoming().createdAt == existing().createdAt && (
             isMemberSyncUpdate() ||
             (existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
               isNonEmptyString(incoming().reversalReason, 300) &&
@@ -712,32 +734,30 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
             (existing().status == 'POSTED' && incoming().status == 'POSTED' &&
               isCorrectionVersionIncrement() &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['billNumber', 'supplierId', 'supplierName', 'dateMillis', 'grossGrams', 'deductionGrams', 'acceptedGrams', 'inputUnit', 'rateBasis', 'rateInputPaise', 'ratePerKgPaise', 'bagCount', 'basicAmountPaise', 'additionalCostPaise', 'additionalCostPaidSeparately', 'discountPaise', 'finalAmountPaise', 'landedCostPaise', 'paidNowPaise', 'paymentMode', 'notes', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
+              incoming().diff(existing()).affectedKeys().hasOnly(['billNumber', 'supplierId', 'supplierName', 'rawVariantId', 'rawVariantName', 'dateMillis', 'grossGrams', 'deductionGrams', 'acceptedGrams', 'inputUnit', 'rateBasis', 'rateInputPaise', 'ratePerKgPaise', 'bagCount', 'basicAmountPaise', 'additionalCostPaise', 'additionalCostPaidSeparately', 'discountPaise', 'finalAmountPaise', 'landedCostPaise', 'paidNowPaise', 'paymentMode', 'notes', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
           );
 
         allow delete: if false;
       }
 
-      // --- PACKING BATCHES (Append-only; Owner can reverse/replace) ---
+      // --- PACKING BATCHES (Append-only; Owner can edit/reverse/restore) ---
       match /packingBatches/{batchId} {
-        allow get: if isSignedIn() && isValidId(batchId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow get: if isValidId(batchId) && isBusinessOwner(businessId);
+        allow list: if isBusinessOwner(businessId);
 
-        allow create: if isSignedIn() &&
-          isValidId(batchId) &&
+        allow create: if isValidId(batchId) &&
+          isBusinessOwner(businessId) &&
           isValidPackingBatch(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
           incoming().status == 'POSTED' &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'batchCode', 'dateMillis', 'rawLotPurchaseId', 'rawConsumedGrams', 'productId', 'productName', 'packetWeightGrams', 'packetsProduced', 'finishedNetGrams', 'wastageGrams', 'rawMaterialCostPaise', 'packagingCostPaise', 'labourCostPaise', 'otherPackingCostPaise', 'totalBatchCostPaise', 'costPerPacketPaise', 'variants', 'expectedRawGrams', 'extraRawUsageGrams', 'recoverableUnusedRawGrams', 'spillageLossGrams', 'otherLossGrams', 'defectivePacketsTotal', 'rawCostOverridden', 'varianceGrams', 'varianceReason', 'editedFromBatchId', 'notes', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
-          isBusinessMember(businessId);
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'batchCode', 'dateMillis', 'rawLotPurchaseId', 'rawVariantId', 'rawVariantName', 'rawConsumedGrams', 'productId', 'productName', 'packetWeightGrams', 'packetsProduced', 'finishedNetGrams', 'wastageGrams', 'rawMaterialCostPaise', 'packagingCostPaise', 'labourCostPaise', 'otherPackingCostPaise', 'totalBatchCostPaise', 'costPerPacketPaise', 'variants', 'expectedRawGrams', 'extraRawUsageGrams', 'recoverableUnusedRawGrams', 'spillageLossGrams', 'otherLossGrams', 'defectivePacketsTotal', 'rawCostOverridden', 'varianceGrams', 'varianceReason', 'editedFromBatchId', 'notes', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']);
 
-        allow update: if isSignedIn() &&
-          isValidId(batchId) &&
+        allow update: if isValidId(batchId) &&
+          isBusinessOwner(businessId) &&
           isValidPackingBatch(incoming(), businessId) &&
           incoming().businessId == existing().businessId &&
           incoming().createdByUid == existing().createdByUid &&
-          incoming().createdAt == existing().createdAt &&
-          isBusinessAdmin(businessId) && (
+          incoming().createdAt == existing().createdAt && (
             isMemberSyncUpdate() ||
             (existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
               isNonEmptyString(incoming().reversalReason, 300) &&
@@ -747,32 +767,30 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
             (existing().status == 'POSTED' && incoming().status == 'POSTED' &&
               isCorrectionVersionIncrement() &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['dateMillis', 'rawLotPurchaseId', 'rawConsumedGrams', 'productId', 'productName', 'packetWeightGrams', 'packetsProduced', 'finishedNetGrams', 'wastageGrams', 'rawMaterialCostPaise', 'packagingCostPaise', 'labourCostPaise', 'otherPackingCostPaise', 'totalBatchCostPaise', 'costPerPacketPaise', 'variants', 'expectedRawGrams', 'extraRawUsageGrams', 'recoverableUnusedRawGrams', 'spillageLossGrams', 'otherLossGrams', 'defectivePacketsTotal', 'rawCostOverridden', 'varianceGrams', 'varianceReason', 'notes', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
+              incoming().diff(existing()).affectedKeys().hasOnly(['dateMillis', 'rawLotPurchaseId', 'rawVariantId', 'rawVariantName', 'rawConsumedGrams', 'productId', 'productName', 'packetWeightGrams', 'packetsProduced', 'finishedNetGrams', 'wastageGrams', 'rawMaterialCostPaise', 'packagingCostPaise', 'labourCostPaise', 'otherPackingCostPaise', 'totalBatchCostPaise', 'costPerPacketPaise', 'variants', 'expectedRawGrams', 'extraRawUsageGrams', 'recoverableUnusedRawGrams', 'spillageLossGrams', 'otherLossGrams', 'defectivePacketsTotal', 'rawCostOverridden', 'varianceGrams', 'varianceReason', 'notes', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
           );
 
         allow delete: if false;
       }
 
-      // --- SALES (Packed & Raw — Append-only; Owner can reverse) ---
+      // --- SALES (Packed & Raw — Append-only; Owner can edit/reverse/restore) ---
       match /sales/{saleId} {
-        allow get: if isSignedIn() && isValidId(saleId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow get: if isValidId(saleId) && isBusinessOwner(businessId);
+        allow list: if isBusinessOwner(businessId);
 
-        allow create: if isSignedIn() &&
-          isValidId(saleId) &&
+        allow create: if isValidId(saleId) &&
+          isBusinessOwner(businessId) &&
           isValidSale(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
           incoming().status == 'POSTED' &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'saleType', 'invoiceNumber', 'retailerId', 'retailerName', 'dateMillis', 'items', 'rawQuantityGrams', 'rawRateBasis', 'rawRateInputPaise', 'rawRatePerKgPaise', 'totalPackets', 'totalWeightGrams', 'grossAmountPaise', 'discountPaise', 'deliveryChargePaise', 'taxPaise', 'netSaleAmountPaise', 'grandTotalPaise', 'receivedNowPaise', 'paymentMode', 'cogsPaise', 'negativeStockOverride', 'notes', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
-          isBusinessMember(businessId);
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'saleType', 'invoiceNumber', 'retailerId', 'retailerName', 'dateMillis', 'items', 'rawQuantityGrams', 'rawVariantId', 'rawVariantName', 'rawRateBasis', 'rawRateInputPaise', 'rawRatePerKgPaise', 'totalPackets', 'totalWeightGrams', 'grossAmountPaise', 'discountPaise', 'deliveryChargePaise', 'taxPaise', 'netSaleAmountPaise', 'grandTotalPaise', 'receivedNowPaise', 'paymentMode', 'cogsPaise', 'negativeStockOverride', 'notes', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']);
 
-        allow update: if isSignedIn() &&
-          isValidId(saleId) &&
+        allow update: if isValidId(saleId) &&
+          isBusinessOwner(businessId) &&
           isValidSale(incoming(), businessId) &&
           incoming().businessId == existing().businessId &&
           incoming().createdByUid == existing().createdByUid &&
-          incoming().createdAt == existing().createdAt &&
-          isBusinessAdmin(businessId) && (
+          incoming().createdAt == existing().createdAt && (
             isMemberSyncUpdate() ||
             (existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
               isNonEmptyString(incoming().reversalReason, 300) &&
@@ -782,32 +800,30 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
             (existing().status == 'POSTED' && incoming().status == 'POSTED' &&
               isCorrectionVersionIncrement() &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['retailerId', 'retailerName', 'dateMillis', 'items', 'rawQuantityGrams', 'rawRateBasis', 'rawRateInputPaise', 'rawRatePerKgPaise', 'totalPackets', 'totalWeightGrams', 'grossAmountPaise', 'discountPaise', 'deliveryChargePaise', 'taxPaise', 'netSaleAmountPaise', 'grandTotalPaise', 'receivedNowPaise', 'paymentMode', 'cogsPaise', 'negativeStockOverride', 'notes', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
+              incoming().diff(existing()).affectedKeys().hasOnly(['retailerId', 'retailerName', 'dateMillis', 'items', 'rawQuantityGrams', 'rawVariantId', 'rawVariantName', 'rawRateBasis', 'rawRateInputPaise', 'rawRatePerKgPaise', 'totalPackets', 'totalWeightGrams', 'grossAmountPaise', 'discountPaise', 'deliveryChargePaise', 'taxPaise', 'netSaleAmountPaise', 'grandTotalPaise', 'receivedNowPaise', 'paymentMode', 'cogsPaise', 'negativeStockOverride', 'notes', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
           );
 
         allow delete: if false;
       }
 
-      // --- PAYMENTS (Append-only; Owner can reverse) ---
+      // --- PAYMENTS (Append-only; Owner can edit/reverse/restore) ---
       match /payments/{paymentId} {
-        allow get: if isSignedIn() && isValidId(paymentId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow get: if isValidId(paymentId) && isBusinessOwner(businessId);
+        allow list: if isBusinessOwner(businessId);
 
-        allow create: if isSignedIn() &&
-          isValidId(paymentId) &&
+        allow create: if isValidId(paymentId) &&
+          isBusinessOwner(businessId) &&
           isValidPayment(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
           incoming().status == 'POSTED' &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'direction', 'partyId', 'partyName', 'dateMillis', 'amountPaise', 'mode', 'account', 'referenceNumber', 'linkedInvoiceId', 'allocatedAmountPaise', 'notes', 'status', 'reversalReason', 'rootTransactionId', 'sourceEffectId', 'correctionId', 'correctionVersion', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
-          isBusinessMember(businessId);
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'direction', 'partyId', 'partyName', 'dateMillis', 'amountPaise', 'mode', 'account', 'referenceNumber', 'linkedInvoiceId', 'allocatedAmountPaise', 'notes', 'status', 'reversalReason', 'rootTransactionId', 'sourceEffectId', 'correctionId', 'correctionVersion', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']);
 
-        allow update: if isSignedIn() &&
-          isValidId(paymentId) &&
+        allow update: if isValidId(paymentId) &&
+          isBusinessOwner(businessId) &&
           isValidPayment(incoming(), businessId) &&
           incoming().businessId == existing().businessId &&
           incoming().createdByUid == existing().createdByUid &&
-          incoming().createdAt == existing().createdAt &&
-          isBusinessAdmin(businessId) && (
+          incoming().createdAt == existing().createdAt && (
             isMemberSyncUpdate() ||
             (existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
               isNonEmptyString(incoming().reversalReason, 300) &&
@@ -825,42 +841,39 @@ service cloud.firestore {
         allow delete: if false;
       }
 
-      // --- EXPENSES (Append-only cost record; payment status updates allowed; Owner can reverse) ---
+      // --- EXPENSES (Append-only cost record; Owner can edit/reverse/restore/pay) ---
       match /expenses/{expenseId} {
-        allow get: if isSignedIn() && isValidId(expenseId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow get: if isValidId(expenseId) && isBusinessOwner(businessId);
+        allow list: if isBusinessOwner(businessId);
 
-        allow create: if isSignedIn() &&
-          isValidId(expenseId) &&
+        allow create: if isValidId(expenseId) &&
+          isBusinessOwner(businessId) &&
           isValidExpense(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
           incoming().status == 'POSTED' &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'dateMillis', 'category', 'costBucket', 'amountPaise', 'mode', 'description', 'partyId', 'partyName', 'linkedRecordId', 'includedInBatchCost', 'paymentStatus', 'paidAmountPaise', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
-          isBusinessMember(businessId);
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'dateMillis', 'category', 'costBucket', 'amountPaise', 'mode', 'description', 'partyId', 'partyName', 'linkedRecordId', 'includedInBatchCost', 'paymentStatus', 'paidAmountPaise', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']);
 
-        allow update: if isSignedIn() &&
-          isValidId(expenseId) &&
+        allow update: if isValidId(expenseId) &&
+          isBusinessOwner(businessId) &&
           isValidExpense(incoming(), businessId) &&
           incoming().businessId == existing().businessId &&
           incoming().createdByUid == existing().createdByUid &&
           incoming().createdAt == existing().createdAt && (
-            (isBusinessMember(businessId) && existing().status == 'POSTED' && incoming().status == 'POSTED' &&
+            isMemberSyncUpdate() ||
+            (existing().status == 'POSTED' && incoming().status == 'POSTED' &&
               incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'paidAmountPaise', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
-            (isBusinessAdmin(businessId) && (
-              isMemberSyncUpdate() ||
-              (existing().status == 'POSTED' && incoming().status == 'POSTED' &&
-                hasValidEffectLineage() &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'paidAmountPaise', 'rootTransactionId', 'sourceEffectId', 'correctionId', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
-              (existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
-                isNonEmptyString(incoming().reversalReason, 300) &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
-              (existing().status == 'REVERSED' && incoming().status == 'POSTED' &&
-                isCorrectionVersionIncrement() &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
-              (existing().status == 'POSTED' && incoming().status == 'POSTED' &&
-                isCorrectionVersionIncrement() &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['dateMillis', 'category', 'costBucket', 'amountPaise', 'mode', 'description', 'partyId', 'partyName', 'includedInBatchCost', 'paymentStatus', 'paidAmountPaise', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
-            ))
+            (existing().status == 'POSTED' && incoming().status == 'POSTED' &&
+              hasValidEffectLineage() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'paidAmountPaise', 'rootTransactionId', 'sourceEffectId', 'correctionId', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+            (existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
+              isNonEmptyString(incoming().reversalReason, 300) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+            (existing().status == 'REVERSED' && incoming().status == 'POSTED' &&
+              isCorrectionVersionIncrement() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
+            (existing().status == 'POSTED' && incoming().status == 'POSTED' &&
+              isCorrectionVersionIncrement() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['dateMillis', 'category', 'costBucket', 'amountPaise', 'mode', 'description', 'partyId', 'partyName', 'includedInBatchCost', 'paymentStatus', 'paidAmountPaise', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
           );
 
         allow delete: if false;
@@ -868,24 +881,22 @@ service cloud.firestore {
 
       // --- EXPENSE PAYMENTS (Dedicated cash/bank outflow ledger for expenses) ---
       match /expensePayments/{expensePaymentId} {
-        allow get: if isSignedIn() && isValidId(expensePaymentId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow get: if isValidId(expensePaymentId) && isBusinessOwner(businessId);
+        allow list: if isBusinessOwner(businessId);
 
-        allow create: if isSignedIn() &&
-          isValidId(expensePaymentId) &&
+        allow create: if isValidId(expensePaymentId) &&
+          isBusinessOwner(businessId) &&
           isValidExpensePayment(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
           incoming().status == 'POSTED' &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'expenseId', 'expenseCategory', 'partyId', 'partyName', 'dateMillis', 'amountPaise', 'mode', 'account', 'referenceNumber', 'description', 'status', 'reversalReason', 'rootTransactionId', 'sourceEffectId', 'correctionId', 'correctionVersion', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
-          isBusinessMember(businessId);
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'expenseId', 'expenseCategory', 'partyId', 'partyName', 'dateMillis', 'amountPaise', 'mode', 'account', 'referenceNumber', 'description', 'status', 'reversalReason', 'rootTransactionId', 'sourceEffectId', 'correctionId', 'correctionVersion', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'updatedByMemberId', 'updatedByMemberName', 'deviceId', 'createdAt', 'updatedAt']);
 
-        allow update: if isSignedIn() &&
-          isValidId(expensePaymentId) &&
+        allow update: if isValidId(expensePaymentId) &&
+          isBusinessOwner(businessId) &&
           isValidExpensePayment(incoming(), businessId) &&
           incoming().businessId == existing().businessId &&
           incoming().createdByUid == existing().createdByUid &&
-          incoming().createdAt == existing().createdAt &&
-          isBusinessAdmin(businessId) && (
+          incoming().createdAt == existing().createdAt && (
             isMemberSyncUpdate() ||
             (existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
               isNonEmptyString(incoming().reversalReason, 300) &&
@@ -903,25 +914,23 @@ service cloud.firestore {
         allow delete: if false;
       }
 
-      // --- INVENTORY MOVEMENTS (Immutable append-only ledger; Owner can mark reversed) ---
+      // --- INVENTORY MOVEMENTS (Immutable append-only ledger; Owner can mark reversed/restored/adjusted) ---
       match /inventoryMovements/{movementId} {
-        allow get: if isSignedIn() && isValidId(movementId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow get: if isValidId(movementId) && isBusinessOwner(businessId);
+        allow list: if isBusinessOwner(businessId);
 
-        allow create: if isSignedIn() &&
-          isValidId(movementId) &&
+        allow create: if isValidId(movementId) &&
+          isBusinessOwner(businessId) &&
           isValidInventoryMovement(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'dateMillis', 'stockType', 'movementType', 'productId', 'productName', 'quantityGramsDelta', 'packetsDelta', 'costPaise', 'linkedRecordId', 'reason', 'status', 'rootTransactionId', 'sourceEffectId', 'correctionId', 'correctionVersion', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
-          isBusinessMember(businessId);
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'dateMillis', 'stockType', 'movementType', 'productId', 'productName', 'quantityGramsDelta', 'packetsDelta', 'costPaise', 'linkedRecordId', 'reason', 'status', 'rootTransactionId', 'sourceEffectId', 'correctionId', 'correctionVersion', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']);
 
-        allow update: if isSignedIn() &&
-          isValidId(movementId) &&
+        allow update: if isValidId(movementId) &&
+          isBusinessOwner(businessId) &&
           isValidInventoryMovement(incoming(), businessId) &&
           incoming().businessId == existing().businessId &&
           incoming().createdByUid == existing().createdByUid &&
-          incoming().createdAt == existing().createdAt &&
-          isBusinessAdmin(businessId) && (
+          incoming().createdAt == existing().createdAt && (
             isMemberSyncUpdate() ||
             (incoming().status == 'REVERSED' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rootTransactionId', 'sourceEffectId', 'correctionId', 'correctionVersion', 'updatedAt'])) ||
             (existing().status == 'REVERSED' && incoming().status == 'POSTED' &&
@@ -942,24 +951,22 @@ service cloud.firestore {
 
       // --- RETURNS ---
       match /returns/{returnId} {
-        allow get: if isSignedIn() && isValidId(returnId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow get: if isValidId(returnId) && isBusinessOwner(businessId);
+        allow list: if isBusinessOwner(businessId);
 
-        allow create: if isSignedIn() &&
-          isValidId(returnId) &&
+        allow create: if isValidId(returnId) &&
+          isBusinessOwner(businessId) &&
           isValidReturnRecord(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
           incoming().status == 'POSTED' &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'returnType', 'partyId', 'partyName', 'linkedRecordId', 'productId', 'productName', 'dateMillis', 'quantityGrams', 'packets', 'amountPaise', 'reason', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
-          isBusinessMember(businessId);
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'returnType', 'partyId', 'partyName', 'linkedRecordId', 'rawVariantId', 'rawVariantName', 'productId', 'productName', 'dateMillis', 'quantityGrams', 'packets', 'amountPaise', 'reason', 'status', 'reversalReason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']);
 
-        allow update: if isSignedIn() &&
-          isValidId(returnId) &&
+        allow update: if isValidId(returnId) &&
+          isBusinessOwner(businessId) &&
           isValidReturnRecord(incoming(), businessId) &&
           incoming().businessId == existing().businessId &&
           incoming().createdByUid == existing().createdByUid &&
-          incoming().createdAt == existing().createdAt &&
-          isBusinessAdmin(businessId) && (
+          incoming().createdAt == existing().createdAt && (
             isMemberSyncUpdate() ||
             (existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
               isNonEmptyString(incoming().reversalReason, 300) &&
@@ -969,7 +976,7 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt'])) ||
             (existing().status == 'POSTED' && incoming().status == 'POSTED' &&
               isCorrectionVersionIncrement() &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['partyId', 'partyName', 'linkedRecordId', 'productId', 'productName', 'dateMillis', 'quantityGrams', 'packets', 'amountPaise', 'reason', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
+              incoming().diff(existing()).affectedKeys().hasOnly(['partyId', 'partyName', 'linkedRecordId', 'rawVariantId', 'rawVariantName', 'productId', 'productName', 'dateMillis', 'quantityGrams', 'packets', 'amountPaise', 'reason', 'correctionVersion', 'updatedByMemberId', 'updatedByMemberName', 'updatedAt']))
           );
 
         allow delete: if false;
@@ -977,24 +984,22 @@ service cloud.firestore {
 
       // --- CASH FLOWS (Capital / Withdrawals / Transfers) ---
       match /cashFlows/{cashFlowId} {
-        allow get: if isSignedIn() && isValidId(cashFlowId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow get: if isValidId(cashFlowId) && isBusinessOwner(businessId);
+        allow list: if isBusinessOwner(businessId);
 
-        allow create: if isSignedIn() &&
-          isValidId(cashFlowId) &&
+        allow create: if isValidId(cashFlowId) &&
+          isBusinessOwner(businessId) &&
           isValidCashFlow(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
           incoming().status == 'POSTED' &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'flowType', 'account', 'dateMillis', 'amountPaise', 'notes', 'status', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
-          isBusinessMember(businessId);
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'flowType', 'account', 'dateMillis', 'amountPaise', 'notes', 'status', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']);
 
-        allow update: if isSignedIn() &&
-          isValidId(cashFlowId) &&
+        allow update: if isValidId(cashFlowId) &&
+          isBusinessOwner(businessId) &&
           isValidCashFlow(incoming(), businessId) &&
           incoming().businessId == existing().businessId &&
           incoming().createdByUid == existing().createdByUid &&
-          incoming().createdAt == existing().createdAt &&
-          isBusinessAdmin(businessId) && (
+          incoming().createdAt == existing().createdAt && (
             isMemberSyncUpdate() ||
             (existing().status == 'POSTED' && incoming().status == 'REVERSED' &&
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
@@ -1011,23 +1016,21 @@ service cloud.firestore {
 
       // --- SEASONS ---
       match /seasons/{seasonId} {
-        allow get: if isSignedIn() && isValidId(seasonId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow get: if isValidId(seasonId) && isBusinessOwner(businessId);
+        allow list: if isBusinessOwner(businessId);
 
-        allow create: if isSignedIn() &&
-          isValidId(seasonId) &&
+        allow create: if isValidId(seasonId) &&
+          isBusinessOwner(businessId) &&
           isValidSeason(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'name', 'startDateMillis', 'endDateMillis', 'closed', 'closedAtMillis', 'closedByMemberName', 'createdByUid', 'createdAt', 'updatedAt']) &&
-          isBusinessAdmin(businessId);
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'name', 'startDateMillis', 'endDateMillis', 'closed', 'closedAtMillis', 'closedByMemberName', 'createdByUid', 'createdAt', 'updatedAt']);
 
-        allow update: if isSignedIn() &&
-          isValidId(seasonId) &&
+        allow update: if isValidId(seasonId) &&
+          isBusinessOwner(businessId) &&
           isValidSeason(incoming(), businessId) &&
           incoming().businessId == existing().businessId &&
           incoming().createdByUid == existing().createdByUid &&
-          incoming().createdAt == existing().createdAt &&
-          isBusinessAdmin(businessId) && (
+          incoming().createdAt == existing().createdAt && (
             isMemberSyncUpdate() ||
             (!existing().closed && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'startDateMillis', 'endDateMillis', 'closed', 'closedAtMillis', 'closedByMemberName', 'updatedAt']))
           );
@@ -1037,64 +1040,46 @@ service cloud.firestore {
 
       // --- SEASON REPORTS (Immutable versioned snapshots) ---
       match /seasonReports/{reportId} {
-        allow get: if isSignedIn() && isValidId(reportId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow get: if isValidId(reportId) && isBusinessOwner(businessId);
+        allow list: if isBusinessOwner(businessId);
 
-        allow create: if isSignedIn() &&
-          isValidId(reportId) &&
+        allow create: if isValidId(reportId) &&
+          isBusinessOwner(businessId) &&
           isValidSeasonReport(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'seasonId', 'seasonName', 'version', 'startDateMillis', 'endDateMillis', 'totalSalesPaise', 'totalPurchasesPaise', 'cogsPaise', 'grossProfitPaise', 'totalExpensesPaise', 'netProfitPaise', 'totalReceivablePaise', 'totalPayablePaise', 'closingRawStockGrams', 'closingRawStockValuePaise', 'closingFinishedValuePaise', 'note', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
-          isBusinessAdmin(businessId);
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'seasonId', 'seasonName', 'version', 'startDateMillis', 'endDateMillis', 'totalSalesPaise', 'totalPurchasesPaise', 'cogsPaise', 'grossProfitPaise', 'totalExpensesPaise', 'netProfitPaise', 'totalReceivablePaise', 'totalPayablePaise', 'closingRawStockGrams', 'closingRawStockValuePaise', 'closingFinishedValuePaise', 'note', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']);
 
-        allow update: if isSignedIn() &&
-          isValidId(reportId) &&
-          isValidSeasonReport(incoming(), businessId) &&
-          incoming().businessId == existing().businessId &&
-          incoming().createdByUid == existing().createdByUid &&
-          incoming().createdAt == existing().createdAt &&
-          isBusinessAdmin(businessId) &&
-          isMemberSyncUpdate();
-
-        allow delete: if false;
+        allow update, delete: if false;
       }
 
       // --- AUDIT LOGS (Immutable) ---
       match /auditLogs/{logId} {
-        allow get: if isSignedIn() && isValidId(logId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow get: if isValidId(logId) && isBusinessOwner(businessId);
+        allow list: if isBusinessOwner(businessId);
 
-        allow create: if isSignedIn() &&
-          isValidId(logId) &&
+        allow create: if isValidId(logId) &&
+          isBusinessOwner(businessId) &&
           isValidAuditLog(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'action', 'entityType', 'entityId', 'summary', 'reason', 'originalSnapshot', 'correctedSnapshot', 'relatedTransactionIds', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']) &&
-          isBusinessMember(businessId);
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'action', 'entityType', 'entityId', 'summary', 'reason', 'originalSnapshot', 'correctedSnapshot', 'relatedTransactionIds', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']);
 
-        allow update: if isSignedIn() &&
-          isValidId(logId) &&
-          isValidAuditLog(incoming(), businessId) &&
-          incoming().businessId == existing().businessId &&
-          incoming().createdByUid == existing().createdByUid &&
-          incoming().createdAt == existing().createdAt &&
-          isBusinessAdmin(businessId) &&
-          isMemberSyncUpdate();
-
-        allow delete: if false;
+        allow update, delete: if false;
       }
 
       // Successful corrections are immutable evidence. Failed-attempt diagnostics live separately.
       match /transactionCorrections/{correctionId} {
-        allow get, list: if isSignedIn() && isValidId(correctionId) && request.auth.uid in existing().memberUids;
-        allow create: if isSignedIn() && isValidId(correctionId) && isBusinessAdmin(businessId) &&
+        allow get: if isValidId(correctionId) && isBusinessOwner(businessId);
+        allow list: if isBusinessOwner(businessId);
+        allow create: if isValidId(correctionId) && isBusinessOwner(businessId) &&
           incoming().createdByUid == request.auth.uid && isValidTransactionCorrection(incoming(), businessId) &&
           incoming().keys().hasOnly(['businessId', 'memberUids', 'entityType', 'entityId', 'expectedVersion', 'appliedVersion', 'requestHash', 'relatedTransactionIds', 'originalSnapshot', 'correctedSnapshot', 'reason', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']);
         allow update, delete: if false;
       }
 
       match /transactionCorrectionDiagnostics/{diagnosticId} {
-        allow get, list: if isSignedIn() && isValidId(diagnosticId) && request.auth.uid in existing().memberUids;
-        allow create: if isSignedIn() && isValidId(diagnosticId) && isBusinessAdmin(businessId) &&
+        allow get: if isValidId(diagnosticId) && isBusinessOwner(businessId);
+        allow list: if isBusinessOwner(businessId);
+        allow create: if isValidId(diagnosticId) && isBusinessOwner(businessId) &&
           incoming().createdByUid == request.auth.uid && isValidCorrectionDiagnostic(incoming(), businessId) &&
           incoming().keys().hasOnly(['businessId', 'memberUids', 'correctionId', 'entityType', 'entityId', 'message', 'createdByUid', 'createdByMemberId', 'createdByMemberName', 'deviceId', 'createdAt', 'updatedAt']);
         allow update, delete: if false;
@@ -1102,41 +1087,40 @@ service cloud.firestore {
 
       // --- DASHBOARD PREFERENCES (Per-user, per-business) ---
       match /dashboardPreferences/{userId} {
-        allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId && isBusinessMember(businessId);
+        allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId && isBusinessOwner(businessId);
         allow list: if false;
         allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId &&
-          isBusinessMember(businessId) &&
+          isBusinessOwner(businessId) &&
           isValidDashboardPreference(incoming(), businessId, userId) &&
           incoming().keys().hasOnly(['businessId', 'uid', 'panelOrder', 'hiddenPanels', 'updatedAt']);
         allow update: if isSignedIn() && isValidId(userId) && request.auth.uid == userId &&
-          isBusinessMember(businessId) &&
+          isBusinessOwner(businessId) &&
           isValidDashboardPreference(incoming(), businessId, userId) &&
           incoming().businessId == existing().businessId &&
           incoming().uid == existing().uid &&
           incoming().diff(existing()).affectedKeys().hasOnly(['panelOrder', 'hiddenPanels', 'updatedAt']);
-        allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId && isBusinessMember(businessId);
+        allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId && isBusinessOwner(businessId);
       }
 
       // --- SYNC QUEUE (Google Sheets Mirror) ---
       match /syncQueue/{eventId} {
-        allow get: if isSignedIn() && isValidId(eventId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow get: if isValidId(eventId) && isBusinessOwner(businessId);
+        allow list: if isBusinessOwner(businessId);
 
-        allow create: if isSignedIn() &&
-          isValidId(eventId) &&
+        allow create: if isValidId(eventId) &&
+          isBusinessOwner(businessId) &&
           isValidSyncQueueEvent(incoming(), businessId) &&
           incoming().createdByUid == request.auth.uid &&
-          incoming().keys().hasOnly(['businessId', 'memberUids', 'tabName', 'entityType', 'entityId', 'syncStatus', 'retryCount', 'lastError', 'lastSyncedAtMillis', 'payloadSummary', 'createdByUid', 'deviceId', 'createdAt', 'updatedAt']) &&
-          isBusinessMember(businessId);
+          incoming().keys().hasOnly(['businessId', 'memberUids', 'tabName', 'entityType', 'entityId', 'syncStatus', 'retryCount', 'lastError', 'lastSyncedAtMillis', 'payloadSummary', 'createdByUid', 'deviceId', 'createdAt', 'updatedAt']);
 
-        allow update: if isSignedIn() &&
-          isValidId(eventId) &&
+        allow update: if isValidId(eventId) &&
+          isBusinessOwner(businessId) &&
           isValidSyncQueueEvent(incoming(), businessId) &&
           incoming().businessId == existing().businessId &&
           incoming().createdByUid == existing().createdByUid &&
           incoming().createdAt == existing().createdAt && (
-            (isBusinessAdmin(businessId) && isMemberSyncUpdate()) ||
-            (isBusinessMember(businessId) && incoming().diff(existing()).affectedKeys().hasOnly(['syncStatus', 'retryCount', 'lastError', 'lastSyncedAtMillis', 'payloadSummary', 'updatedAt']))
+            isMemberSyncUpdate() ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['syncStatus', 'retryCount', 'lastError', 'lastSyncedAtMillis', 'payloadSummary', 'updatedAt'])
           );
 
         allow delete: if false;

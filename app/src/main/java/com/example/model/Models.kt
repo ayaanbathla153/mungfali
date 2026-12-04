@@ -283,6 +283,33 @@ data class PartyRecord(
 
 @Keep
 @IgnoreExtraProperties
+data class RawMaterialVariantRecord(
+    @DocumentId val id: String = "",
+    val businessId: String = "",
+    val memberUids: List<String> = emptyList(),
+    val name: String = "",
+    val defaultUnit: String = WeightUnit.KG.name,
+    val openingStockGrams: Long = 0L,
+    val openingStockValuePaise: Long = 0L,
+    val notes: String = "",
+    val active: Boolean = true,
+    val isDefault: Boolean = false,
+    val createdByUid: String = "",
+    val createdByMemberId: String = "",
+    val createdByMemberName: String = "",
+    val deviceId: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    companion object {
+        const val DEFAULT_VARIANT_ID = "raw_default"
+        fun normalizeId(rawVariantId: String?): String =
+            rawVariantId?.takeIf { it.isNotBlank() } ?: DEFAULT_VARIANT_ID
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
 data class ProductRecord(
     @DocumentId val id: String = "",
     val businessId: String = "",
@@ -315,6 +342,8 @@ data class PurchaseRecord(
     val billNumber: String = "",
     val supplierId: String = "",
     val supplierName: String = "",
+    val rawVariantId: String = "",
+    val rawVariantName: String = "",
     val dateMillis: Long = 0L,
     val grossGrams: Long = 0L,
     val deductionGrams: Long = 0L,
@@ -377,6 +406,8 @@ data class PackingBatchRecord(
     val batchCode: String = "",
     val dateMillis: Long = 0L,
     val rawLotPurchaseId: String = "",
+    val rawVariantId: String = "",
+    val rawVariantName: String = "",
     val rawConsumedGrams: Long = 0L,             // Net actual raw material consumed from raw stock
     val productId: String = "",                  // Primary productId (or "MULTI" for multi-variant batches)
     val productName: String = "",                // Summary display name
@@ -465,6 +496,8 @@ data class SaleRecord(
     val items: List<SaleLineItem> = emptyList(), // Used when saleType == PACKED
     // Raw sale fields (used when saleType == RAW; default 0 for legacy PACKED sales)
     val rawQuantityGrams: Long = 0L,
+    val rawVariantId: String = "",
+    val rawVariantName: String = "",
     val rawRateBasis: String = RateBasis.PER_KG.name,
     val rawRateInputPaise: Long = 0L,
     val rawRatePerKgPaise: Long = 0L,
@@ -633,6 +666,8 @@ data class ReturnRecord(
     val partyId: String = "",
     val partyName: String = "",
     val linkedRecordId: String = "",
+    val rawVariantId: String = "",
+    val rawVariantName: String = "",
     val productId: String = "",
     val productName: String = "",
     val dateMillis: Long = 0L,

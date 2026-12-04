@@ -57,6 +57,14 @@ class BusinessRepository(
             ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
     }
 
+    fun requireBusinessOwner(business: Business): String {
+        val uid = requireUserId()
+        require(business.ownerUid == uid) {
+            "Only the authenticated business owner can perform this action."
+        }
+        return uid
+    }
+
     private fun <T> observeCollection(
         businessId: String,
         collectionName: String,
@@ -66,7 +74,6 @@ class BusinessRepository(
         val path = "businesses/$businessId/$collectionName"
         emitAll(
             db.collection("businesses").document(businessId).collection(collectionName)
-                .whereArrayContains("memberUids", uid)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(clazz, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -89,7 +96,7 @@ class BusinessRepository(
         val uid = requireUserId()
         emitAll(
             db.collection("businesses")
-                .whereArrayContains("memberUids", uid)
+                .whereEqualTo("ownerUid", uid)
                 .snapshots()
                 .map { snap -> snap.toObjects(Business::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
                 .catch { error ->
@@ -107,10 +114,9 @@ class BusinessRepository(
     }
 
     fun observeBusinessSyncMeta(businessId: String): Flow<SyncSnapshotMeta> = flow {
-        val uid = requireUserId()
+        requireUserId()
         emitAll(
             db.collection("businesses").document(businessId).collection("purchases")
-                .whereArrayContains("memberUids", uid)
                 .snapshots()
                 .map { snap ->
                     SyncSnapshotMeta(
@@ -134,6 +140,7 @@ class BusinessRepository(
     fun observeSuppliers(businessId: String) = observeCollection(businessId, "suppliers", PartyRecord::class.java)
     fun observeRetailers(businessId: String) = observeCollection(businessId, "retailers", PartyRecord::class.java)
     fun observeProducts(businessId: String) = observeCollection(businessId, "products", ProductRecord::class.java)
+    fun observeRawVariants(businessId: String) = observeCollection(businessId, "rawVariants", RawMaterialVariantRecord::class.java)
     fun observePurchases(businessId: String) = observeCollection(businessId, "purchases", PurchaseRecord::class.java)
     fun observePackingBatches(businessId: String) = observeCollection(businessId, "packingBatches", PackingBatchRecord::class.java)
     fun observeSales(businessId: String) = observeCollection(businessId, "sales", SaleRecord::class.java)
@@ -782,6 +789,68 @@ class BusinessRepository(
                 ).await()
             }
             Result.success(prodId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveRawVariant(
+        business: Business,
+        existingId: String?,
+        name: String,
+        defaultUnit: WeightUnit,
+        openingStockGrams: Long,
+        openingStockValuePaise: Long,
+        notes: String,
+        active: Boolean,
+        operator: MemberProfile,
+        deviceId: String,
+        isDefault: Boolean = false
+    ): Result<String> {
+        val variantId = existingId?.takeIf { it.isNotBlank() } ?: Formatters.generateId("raw")
+        val path = "businesses/${business.id}/rawVariants/$variantId"
+        return try {
+            val uid = requireBusinessOwner(business)
+            require(name.trim().length in 1..120) { "Variant name is required." }
+            val ref = db.collection("businesses").document(business.id).collection("rawVariants").document(variantId)
+            if (existingId.isNullOrBlank()) {
+                ref.set(
+                    mapOf(
+                        "businessId" to business.id,
+                        "memberUids" to business.memberUids,
+                        "name" to name.trim().take(120),
+                        "defaultUnit" to defaultUnit.name,
+                        "openingStockGrams" to maxOf(0L, openingStockGrams),
+                        "openingStockValuePaise" to maxOf(0L, openingStockValuePaise),
+                        "notes" to notes.trim().take(300),
+                        "active" to active,
+                        "isDefault" to isDefault,
+                        "createdByUid" to uid,
+                        "createdByMemberId" to operator.id,
+                        "createdByMemberName" to operator.name,
+                        "deviceId" to deviceId,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                ref.update(
+                    mapOf(
+                        "name" to name.trim().take(120),
+                        "defaultUnit" to defaultUnit.name,
+                        "openingStockGrams" to maxOf(0L, openingStockGrams),
+                        "openingStockValuePaise" to maxOf(0L, openingStockValuePaise),
+                        "notes" to notes.trim().take(300),
+                        "active" to active,
+                        "isDefault" to isDefault,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(variantId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

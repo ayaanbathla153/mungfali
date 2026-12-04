@@ -126,6 +126,11 @@ data class RawStockSummary(
     val avgCostPerKgPaise: Long
 )
 
+data class RawVariantStockSummary(
+    val variant: RawMaterialVariantRecord,
+    val summary: RawStockSummary
+)
+
 data class FinishedProductStock(
     val product: ProductRecord,
     val openingPackets: Long,

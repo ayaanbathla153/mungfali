@@ -631,9 +631,9 @@ fun EntryDetailModal(
                     )
                     Button(
                         onClick = { onReverse(collectionName, item.id, reverseReason.trim()) },
-                        enabled = reverseReason.isNotBlank(),
+                        enabled = reverseReason.trim().length >= 3,
                         colors = ButtonDefaults.buttonColors(containerColor = TerracottaRed),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("entry_detail_confirm_delete_button")
                     ) { Text("Confirm Delete") }
                 }
 
@@ -660,48 +660,52 @@ fun EntryDetailModal(
             }
         },
         confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 if (sale != null) {
                     TextButton(onClick = { onShareSalePdf(sale) }) { Text("PDF") }
                     TextButton(onClick = { onRepeatSale(sale) }) { Text("Repeat") }
                     if (isOwner && !item.reversed) {
-                        TextButton(onClick = { onEditSale(sale) }) { Text("Edit") }
+                        TextButton(onClick = { onEditSale(sale) }, modifier = Modifier.testTag("entry_detail_edit_button")) { Text("Edit") }
                     }
                 }
                 if (purchase != null) {
                     TextButton(onClick = { onRepeatPurchase(purchase) }) { Text("Repeat") }
                     if (isOwner && !item.reversed) {
-                        TextButton(onClick = { onEditPurchase(purchase) }) { Text("Edit") }
+                        TextButton(onClick = { onEditPurchase(purchase) }, modifier = Modifier.testTag("entry_detail_edit_button")) { Text("Edit") }
                     }
                 }
                 if (expense != null && isOwner && !item.reversed) {
-                    TextButton(onClick = { onEditExpense(expense) }) { Text("Edit") }
+                    TextButton(onClick = { onEditExpense(expense) }, modifier = Modifier.testTag("entry_detail_edit_button")) { Text("Edit") }
                 }
                 if (payment != null && isOwner && !item.reversed) {
-                    TextButton(onClick = { onEditPayment(payment) }) { Text("Edit") }
+                    TextButton(onClick = { onEditPayment(payment) }, modifier = Modifier.testTag("entry_detail_edit_button")) { Text("Edit") }
                 }
                 if (expensePayment != null && parentExpenseForPayment != null && isOwner && !item.reversed) {
-                    TextButton(onClick = { editingExpensePaymentTarget = expensePayment to parentExpenseForPayment }) { Text("Edit") }
+                    TextButton(onClick = { editingExpensePaymentTarget = expensePayment to parentExpenseForPayment }, modifier = Modifier.testTag("entry_detail_edit_button")) { Text("Edit") }
                 }
                 if (returnRecord != null && isOwner && !item.reversed) {
-                    TextButton(onClick = { showEditReturnDialog = true }) { Text("Edit") }
+                    TextButton(onClick = { showEditReturnDialog = true }, modifier = Modifier.testTag("entry_detail_edit_button")) { Text("Edit") }
                 }
                 if (stockAdjustment != null && isOwner && !item.reversed) {
-                    TextButton(onClick = { showEditStockAdjDialog = true }) { Text("Edit") }
+                    TextButton(onClick = { showEditStockAdjDialog = true }, modifier = Modifier.testTag("entry_detail_edit_button")) { Text("Edit") }
                 }
                 if (cashFlow != null && isOwner && !item.reversed) {
-                    TextButton(onClick = { showEditCashFlowDialog = true }) { Text("Edit") }
+                    TextButton(onClick = { showEditCashFlowDialog = true }, modifier = Modifier.testTag("entry_detail_edit_button")) { Text("Edit") }
                 }
                 if (batch != null && isOwner && !item.reversed) {
-                    TextButton(onClick = { onEditPackingBatch(batch) }) { Text("Edit Batch") }
+                    TextButton(onClick = { onEditPackingBatch(batch) }, modifier = Modifier.testTag("entry_detail_edit_button")) { Text("Edit Batch") }
                 }
                 if (isOwner && !item.reversed && !showReverseConfirm) {
-                    TextButton(onClick = { showReverseConfirm = true }) {
+                    TextButton(onClick = { showReverseConfirm = true }, modifier = Modifier.testTag("entry_detail_delete_button")) {
                         Text("Delete", color = TerracottaRed)
                     }
                 }
                 if (isOwner && item.reversed && !showRestoreConfirm) {
-                    TextButton(onClick = { showRestoreConfirm = true }) {
+                    TextButton(onClick = { showRestoreConfirm = true }, modifier = Modifier.testTag("entry_detail_restore_button")) {
                         Text("Restore", color = HarvestGreen)
                     }
                 }

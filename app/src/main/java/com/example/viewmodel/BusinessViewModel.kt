@@ -29,6 +29,7 @@ data class BusinessWorkspaceData(
     val suppliers: List<PartyRecord> = emptyList(),
     val retailers: List<PartyRecord> = emptyList(),
     val products: List<ProductRecord> = emptyList(),
+    val rawVariants: List<RawMaterialVariantRecord> = emptyList(),
     val purchases: List<PurchaseRecord> = emptyList(),
     val packingBatches: List<PackingBatchRecord> = emptyList(),
     val sales: List<SaleRecord> = emptyList(),
@@ -199,6 +200,7 @@ class BusinessViewModel(
             ) { products, purchases, packing, sales, payments ->
                 Group2(products, purchases, packing, sales, payments)
             }
+            val rawVariantsFlow = businessRepo.observeRawVariants(bid).safeCatch("rawVariants", emptyList())
             val group3 = combine(
                 businessRepo.observeExpenses(bid).safeCatch("expenses", emptyList()),
                 businessRepo.observeInventoryMovements(bid).safeCatch("movements", emptyList()),
@@ -217,7 +219,7 @@ class BusinessViewModel(
             ) { reports, logs, queue, meta, expPayments ->
                 Group4(reports, logs, queue, meta, expPayments)
             }
-            combine(group1, group2, group3, group4) { g1, g2, g3, g4 ->
+            combine(group1, group2, group3, group4, rawVariantsFlow) { g1, g2, g3, g4, rawVariants ->
                 BusinessWorkspaceData(
                     business = activeBiz,
                     businesses = businesses,
@@ -227,6 +229,7 @@ class BusinessViewModel(
                     suppliers = g1.suppliers.sortedBy { it.name },
                     retailers = g1.retailers.sortedBy { it.name },
                     products = g2.products.sortedBy { it.packetWeightGrams },
+                    rawVariants = rawVariants.sortedBy { it.name },
                     purchases = g2.purchases.sortedByDescending { it.dateMillis },
                     packingBatches = g2.packing.sortedByDescending { it.dateMillis },
                     sales = g2.sales.sortedByDescending { it.dateMillis },
@@ -319,6 +322,13 @@ class BusinessViewModel(
         val biz = ws.business ?: return@map emptyRawStockSummary()
         AccountingEngine.computeRawStockSummary(biz, ws.purchases, ws.packingBatches, ws.returns, ws.movements, Long.MAX_VALUE, ws.sales)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyRawStockSummary())
+
+    val rawVariantStockList: StateFlow<List<RawVariantStockSummary>> = workspace.map { ws ->
+        val biz = ws.business ?: return@map emptyList()
+        AccountingEngine.computeRawVariantStockList(
+            biz, ws.rawVariants, ws.purchases, ws.packingBatches, ws.returns, ws.movements, Long.MAX_VALUE, ws.sales
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val finishedStockList: StateFlow<List<FinishedProductStock>> = workspace.map { ws ->
         val method = CostingMethod.fromRaw(ws.business?.costingMethod)
@@ -544,16 +554,28 @@ class BusinessViewModel(
         }
     }
 
-    fun canCurrentOperatorWrite(): Boolean {
-        val role = MemberRole.fromRaw(activeOperator.value?.role)
-        return role == MemberRole.OWNER || role == MemberRole.OPERATOR
+    fun isAuthenticatedOwner(business: Business? = workspace.value.business): Boolean {
+        val biz = business ?: return false
+        return currentUserId.isNotBlank() && biz.ownerUid == currentUserId
     }
 
-    fun isCurrentOperatorOwner(): Boolean {
-        val biz = workspace.value.business ?: return false
-        val role = MemberRole.fromRaw(activeOperator.value?.role)
-        return role == MemberRole.OWNER && currentUserId in biz.adminUids
+    private fun effectiveOperator(ws: BusinessWorkspaceData = workspace.value): MemberProfile? {
+        val biz = ws.business ?: return null
+        if (!isAuthenticatedOwner(biz)) return null
+        return activeOperator.value ?: MemberProfile(
+            id = "owner_$currentUserId",
+            businessId = biz.id,
+            memberUids = biz.memberUids,
+            name = biz.name.ifBlank { "Owner" },
+            role = MemberRole.OWNER.name,
+            active = true,
+            linkedUid = currentUserId
+        )
     }
+
+    fun canCurrentOperatorWrite(): Boolean = isAuthenticatedOwner()
+
+    fun isCurrentOperatorOwner(): Boolean = isAuthenticatedOwner()
 
     private fun runAction(onSuccessMsg: String? = null, block: suspend () -> Result<*>) {
         if (_isBusy.value) return
@@ -671,7 +693,7 @@ class BusinessViewModel(
         onCreated: ((String) -> Unit)? = null
     ) {
         val biz = workspace.value.business ?: return
-        val op = activeOperator.value ?: return
+        val op = effectiveOperator() ?: return
         if (_isBusy.value) return
         viewModelScope.launch {
             _isBusy.value = true
@@ -708,7 +730,7 @@ class BusinessViewModel(
         defaultLabourCostPerPacketPaise: Long = 0L
     ) {
         val biz = workspace.value.business ?: return
-        val op = activeOperator.value ?: return
+        val op = effectiveOperator() ?: return
         runAction("Product saved") {
             val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
             businessRepo.saveProduct(
@@ -717,6 +739,26 @@ class BusinessViewModel(
                 openingCostPerPacketPaise, active, op, devId,
                 defaultRawMaterialCostPerPacketPaise = defaultRawMaterialCostPerPacketPaise,
                 defaultLabourCostPerPacketPaise = defaultLabourCostPerPacketPaise
+            )
+        }
+    }
+
+    fun saveRawVariant(
+        existingId: String?,
+        name: String,
+        defaultUnit: WeightUnit,
+        openingStockGrams: Long,
+        openingStockValuePaise: Long,
+        notes: String,
+        active: Boolean = true
+    ) {
+        val biz = workspace.value.business ?: return
+        val op = effectiveOperator() ?: return
+        runAction("Raw-material variant saved") {
+            val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
+            businessRepo.saveRawVariant(
+                biz, existingId, name, defaultUnit, openingStockGrams, openingStockValuePaise,
+                notes, active, op, devId
             )
         }
     }
@@ -733,12 +775,14 @@ class BusinessViewModel(
         paidNowPaise: Long,
         paymentMode: PaymentMode,
         notes: String,
+        rawVariantId: String = "",
+        rawVariantName: String = "",
         onSaved: () -> Unit
     ) {
         val biz = workspace.value.business ?: return
-        val op = activeOperator.value ?: return
+        val op = effectiveOperator() ?: return
         val closedSeason = isDateInClosedSeason(dateMillis)
-        if (closedSeason != null && !isCurrentOperatorOwner()) {
+        if (closedSeason != null && !isAuthenticatedOwner(biz)) {
             _statusBanner.value = "Season '${closedSeason.name}' is closed. Owner permission required."
             return
         }
@@ -749,7 +793,9 @@ class BusinessViewModel(
                 val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
                 val res = txRepo.recordPurchase(
                     biz, supplier, dateMillis, billNumber, inputUnit, rateBasis, rateInputPaise,
-                    bagCount, calc, paidNowPaise, paymentMode, notes, op, devId
+                    bagCount, calc, paidNowPaise, paymentMode, notes, op, devId,
+                    rawVariantId = rawVariantId,
+                    rawVariantName = rawVariantName
                 )
                 res.onSuccess {
                     _statusBanner.value = "Purchase saved (${Formatters.formatRupees(calc.finalAmountPaise)})"
@@ -776,11 +822,13 @@ class BusinessViewModel(
         paymentMode: PaymentMode,
         notes: String,
         reason: String,
+        rawVariantId: String = original.rawVariantId,
+        rawVariantName: String = original.rawVariantName,
         onSaved: () -> Unit
     ) {
         val biz = workspace.value.business ?: return
-        val op = activeOperator.value ?: return
-        if (!isCurrentOperatorOwner()) {
+        val op = effectiveOperator() ?: return
+        if (!isAuthenticatedOwner(biz)) {
             _statusBanner.value = "Only Owner/Admin can edit posted entries."
             return
         }
@@ -791,7 +839,9 @@ class BusinessViewModel(
                 val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
                 val res = txRepo.correctPurchase(
                     biz, original, supplier, dateMillis, billNumber, inputUnit, rateBasis, rateInputPaise,
-                    bagCount, calc, paidNowPaise, paymentMode, notes, reason, op, devId
+                    bagCount, calc, paidNowPaise, paymentMode, notes, reason, op, devId,
+                    rawVariantId = rawVariantId,
+                    rawVariantName = rawVariantName
                 )
                 res.onSuccess {
                     _statusBanner.value = "Purchase updated (${Formatters.formatRupees(calc.finalAmountPaise)})"
@@ -831,12 +881,14 @@ class BusinessViewModel(
         varianceReason: String,
         notes: String,
         editedFromBatchId: String = "",
+        rawVariantId: String = "",
+        rawVariantName: String = "",
         onSaved: () -> Unit
     ) {
         val biz = workspace.value.business ?: return
-        val op = activeOperator.value ?: return
+        val op = effectiveOperator() ?: return
         val closedSeason = isDateInClosedSeason(dateMillis)
-        if (closedSeason != null && !isCurrentOperatorOwner()) {
+        if (closedSeason != null && !isAuthenticatedOwner(biz)) {
             _statusBanner.value = "Season '${closedSeason.name}' is closed. Owner permission required."
             return
         }
@@ -856,7 +908,9 @@ class BusinessViewModel(
                     notes = notes,
                     editedFromBatchId = editedFromBatchId,
                     operator = op,
-                    deviceId = devId
+                    deviceId = devId,
+                    rawVariantId = rawVariantId,
+                    rawVariantName = rawVariantName
                 )
                 val totalPkts = calc.variants.sumOf { it.packetsProduced }
                 res.onSuccess {
@@ -878,12 +932,14 @@ class BusinessViewModel(
         varianceReason: String,
         notes: String,
         reason: String,
+        rawVariantId: String = original.rawVariantId,
+        rawVariantName: String = original.rawVariantName,
         onSaved: () -> Unit
     ) {
         val ws = workspace.value
         val biz = ws.business ?: return
-        val op = activeOperator.value ?: return
-        if (!isCurrentOperatorOwner()) {
+        val op = effectiveOperator() ?: return
+        if (!isAuthenticatedOwner(biz)) {
             _statusBanner.value = "Only Owner/Admin can edit posted packing batches."
             return
         }
@@ -904,7 +960,9 @@ class BusinessViewModel(
                     existingLinkedMovements = linkedMovs,
                     reason = reason,
                     operator = op,
-                    deviceId = devId
+                    deviceId = devId,
+                    rawVariantId = rawVariantId,
+                    rawVariantName = rawVariantName
                 )
                 val totalPkts = calc.variants.sumOf { it.packetsProduced }
                 res.onSuccess {
@@ -926,13 +984,15 @@ class BusinessViewModel(
         paymentMode: PaymentMode,
         negativeStockOverride: Boolean,
         notes: String,
+        rawVariantId: String = "",
+        rawVariantName: String = "",
         onSaved: (String) -> Unit
     ) {
         val ws = workspace.value
         val biz = ws.business ?: return
-        val op = activeOperator.value ?: return
+        val op = effectiveOperator() ?: return
         val closedSeason = isDateInClosedSeason(dateMillis)
-        if (closedSeason != null && !isCurrentOperatorOwner()) {
+        if (closedSeason != null && !isAuthenticatedOwner(biz)) {
             _statusBanner.value = "Season '${closedSeason.name}' is closed. Owner permission required."
             return
         }
@@ -970,12 +1030,14 @@ class BusinessViewModel(
         negativeStockOverride: Boolean,
         notes: String,
         reason: String,
+        rawVariantId: String = original.rawVariantId,
+        rawVariantName: String = original.rawVariantName,
         onSaved: () -> Unit
     ) {
         val ws = workspace.value
         val biz = ws.business ?: return
-        val op = activeOperator.value ?: return
-        if (!isCurrentOperatorOwner()) {
+        val op = effectiveOperator() ?: return
+        if (!isAuthenticatedOwner(biz)) {
             _statusBanner.value = "Only Owner/Admin can edit posted entries."
             return
         }
@@ -1014,13 +1076,15 @@ class BusinessViewModel(
         paymentMode: PaymentMode,
         negativeStockOverride: Boolean,
         notes: String,
+        rawVariantId: String = "",
+        rawVariantName: String = "",
         onSaved: (String) -> Unit
     ) {
         val ws = workspace.value
         val biz = ws.business ?: return
-        val op = activeOperator.value ?: return
+        val op = effectiveOperator() ?: return
         val closedSeason = isDateInClosedSeason(dateMillis)
-        if (closedSeason != null && !isCurrentOperatorOwner()) {
+        if (closedSeason != null && !isAuthenticatedOwner(biz)) {
             _statusBanner.value = "Season '${closedSeason.name}' is closed. Owner permission required."
             return
         }
@@ -1030,12 +1094,18 @@ class BusinessViewModel(
             try {
                 val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
                 val invNo = Formatters.generateInvoiceNumber(dateMillis, ws.sales.size)
+                val rawVariantObj = AccountingEngine.resolveRawVariants(biz, ws.rawVariants)
+                    .firstOrNull { it.id == RawMaterialVariantRecord.normalizeId(rawVariantId) }
                 val rawCogs = AccountingEngine.estimateRawSaleCogs(
-                    biz, ws.purchases, ws.packingBatches, ws.sales, ws.returns, ws.movements, calc.rawQuantityGrams
+                    biz, ws.purchases, ws.packingBatches, ws.sales, ws.returns, ws.movements, calc.rawQuantityGrams,
+                    rawVariantId = rawVariantId.ifBlank { null },
+                    rawVariant = rawVariantObj
                 )
                 val res = txRepo.recordRawSale(
                     biz, retailer, invNo, dateMillis, rawRateBasis, rawRateInputPaise,
-                    calc, rawCogs, paymentMode, negativeStockOverride, notes, op, devId
+                    calc, rawCogs, paymentMode, negativeStockOverride, notes, op, devId,
+                    rawVariantId = rawVariantId,
+                    rawVariantName = rawVariantName
                 )
                 res.onSuccess { saleId ->
                     _statusBanner.value = "Raw Sale $invNo saved (${Formatters.formatRupees(calc.grandTotalPaise)})"
@@ -1059,12 +1129,14 @@ class BusinessViewModel(
         negativeStockOverride: Boolean,
         notes: String,
         reason: String,
+        rawVariantId: String = original.rawVariantId,
+        rawVariantName: String = original.rawVariantName,
         onSaved: () -> Unit
     ) {
         val ws = workspace.value
         val biz = ws.business ?: return
-        val op = activeOperator.value ?: return
-        if (!isCurrentOperatorOwner()) {
+        val op = effectiveOperator() ?: return
+        if (!isAuthenticatedOwner(biz)) {
             _statusBanner.value = "Only Owner/Admin can edit posted entries."
             return
         }
@@ -1075,12 +1147,18 @@ class BusinessViewModel(
                 val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
                 val otherSales = ws.sales.filter { it.id != original.id }
                 val otherMovs = ws.movements.filter { it.linkedRecordId != original.id }
+                val rawVariantObj = AccountingEngine.resolveRawVariants(biz, ws.rawVariants)
+                    .firstOrNull { it.id == RawMaterialVariantRecord.normalizeId(rawVariantId) }
                 val rawCogs = AccountingEngine.estimateRawSaleCogs(
-                    biz, ws.purchases, ws.packingBatches, otherSales, ws.returns, otherMovs, calc.rawQuantityGrams
+                    biz, ws.purchases, ws.packingBatches, otherSales, ws.returns, otherMovs, calc.rawQuantityGrams,
+                    rawVariantId = rawVariantId.ifBlank { null },
+                    rawVariant = rawVariantObj
                 )
                 val res = txRepo.correctRawSale(
                     biz, original, retailer, dateMillis, rawRateBasis, rawRateInputPaise,
-                    calc, rawCogs, paymentMode, negativeStockOverride, notes, reason, op, devId
+                    calc, rawCogs, paymentMode, negativeStockOverride, notes, reason, op, devId,
+                    rawVariantId = rawVariantId,
+                    rawVariantName = rawVariantName
                 )
                 res.onSuccess {
                     _statusBanner.value = "Raw Sale ${original.invoiceNumber} updated (${Formatters.formatRupees(calc.grandTotalPaise)})"
@@ -1106,7 +1184,7 @@ class BusinessViewModel(
         onSaved: () -> Unit
     ) {
         val biz = workspace.value.business ?: return
-        val op = activeOperator.value ?: return
+        val op = effectiveOperator() ?: return
         if (_isBusy.value) return
         viewModelScope.launch {
             _isBusy.value = true
@@ -1144,7 +1222,7 @@ class BusinessViewModel(
         onSaved: () -> Unit
     ) {
         val biz = workspace.value.business ?: return
-        val op = activeOperator.value ?: return
+        val op = effectiveOperator() ?: return
         if (_isBusy.value) return
         viewModelScope.launch {
             _isBusy.value = true
@@ -1203,8 +1281,8 @@ class BusinessViewModel(
     ) {
         val ws = workspace.value
         val biz = ws.business ?: return
-        val op = activeOperator.value ?: return
-        if (!isCurrentOperatorOwner()) {
+        val op = effectiveOperator() ?: return
+        if (!isAuthenticatedOwner(biz)) {
             _statusBanner.value = "Only Owner/Admin can edit posted entries."
             return
         }
@@ -1255,7 +1333,7 @@ class BusinessViewModel(
         onSaved: () -> Unit = {}
     ) {
         val biz = workspace.value.business ?: return
-        val op = activeOperator.value ?: return
+        val op = effectiveOperator() ?: return
         runAction("Expense payment recorded (${Formatters.formatRupees(amountPaise)})") {
             val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
             txRepo.recordExpensePayment(
@@ -1273,7 +1351,7 @@ class BusinessViewModel(
         onResolved: () -> Unit = {}
     ) {
         val biz = workspace.value.business ?: return
-        val op = activeOperator.value ?: return
+        val op = effectiveOperator() ?: return
         val msg = if (markAsPaid) "Legacy expense confirmed as PAID" else "Legacy expense marked UNPAID"
         runAction(msg) {
             val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
@@ -1295,7 +1373,7 @@ class BusinessViewModel(
         onSaved: () -> Unit
     ) {
         val biz = workspace.value.business ?: return
-        val op = activeOperator.value ?: return
+        val op = effectiveOperator() ?: return
         runAction("Return recorded") {
             val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
             txRepo.recordReturn(biz, returnType, party, linkedRecordId, product, dateMillis, quantityGrams, packets, amountPaise, reason, op, devId)
@@ -1310,20 +1388,25 @@ class BusinessViewModel(
         packetsDelta: Long,
         costPaise: Long,
         reason: String,
+        rawVariantId: String = "",
+        rawVariantName: String = "",
         onSaved: () -> Unit
     ) {
         val biz = workspace.value.business ?: return
-        val op = activeOperator.value ?: return
+        val op = effectiveOperator() ?: return
         runAction("Stock adjustment recorded") {
             val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
-            txRepo.recordStockAdjustment(biz, stockType, product, System.currentTimeMillis(), quantityGramsDelta, packetsDelta, costPaise, reason, op, devId)
-                .also { if (it.isSuccess) onSaved() }
+            txRepo.recordStockAdjustment(
+                biz, stockType, product, System.currentTimeMillis(),
+                quantityGramsDelta, packetsDelta, costPaise, reason, op, devId,
+                rawVariantId = rawVariantId, rawVariantName = rawVariantName
+            ).also { if (it.isSuccess) onSaved() }
         }
     }
 
     fun saveCashFlow(flowType: CashFlowType, account: String, amountPaise: Long, notes: String, onSaved: () -> Unit) {
         val biz = workspace.value.business ?: return
-        val op = activeOperator.value ?: return
+        val op = effectiveOperator() ?: return
         runAction("Cash flow recorded") {
             val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
             txRepo.recordCashFlow(biz, flowType, account, System.currentTimeMillis(), amountPaise, notes, op, devId)
@@ -1345,8 +1428,8 @@ class BusinessViewModel(
         onSaved: () -> Unit = {}
     ) {
         val biz = workspace.value.business ?: return
-        val op = activeOperator.value ?: return
-        if (!isCurrentOperatorOwner()) {
+        val op = effectiveOperator() ?: return
+        if (!isAuthenticatedOwner(biz)) {
             _statusBanner.value = "Only Owner/Admin can edit posted entries."
             return
         }
@@ -1372,8 +1455,8 @@ class BusinessViewModel(
     ) {
         val ws = workspace.value
         val biz = ws.business ?: return
-        val op = activeOperator.value ?: return
-        if (!isCurrentOperatorOwner()) {
+        val op = effectiveOperator() ?: return
+        if (!isAuthenticatedOwner(biz)) {
             _statusBanner.value = "Only Owner/Admin can edit posted entries."
             return
         }
@@ -1400,8 +1483,8 @@ class BusinessViewModel(
         onSaved: () -> Unit = {}
     ) {
         val biz = workspace.value.business ?: return
-        val op = activeOperator.value ?: return
-        if (!isCurrentOperatorOwner()) {
+        val op = effectiveOperator() ?: return
+        if (!isAuthenticatedOwner(biz)) {
             _statusBanner.value = "Only Owner/Admin can edit posted entries."
             return
         }
@@ -1427,8 +1510,8 @@ class BusinessViewModel(
         onSaved: () -> Unit = {}
     ) {
         val biz = workspace.value.business ?: return
-        val op = activeOperator.value ?: return
-        if (!isCurrentOperatorOwner()) {
+        val op = effectiveOperator() ?: return
+        if (!isAuthenticatedOwner(biz)) {
             _statusBanner.value = "Only Owner/Admin can edit posted entries."
             return
         }
@@ -1452,8 +1535,8 @@ class BusinessViewModel(
         onSaved: () -> Unit = {}
     ) {
         val biz = workspace.value.business ?: return
-        val op = activeOperator.value ?: return
-        if (!isCurrentOperatorOwner()) {
+        val op = effectiveOperator() ?: return
+        if (!isAuthenticatedOwner(biz)) {
             _statusBanner.value = "Only Owner/Admin can edit posted entries."
             return
         }
@@ -1468,7 +1551,7 @@ class BusinessViewModel(
     fun reverseEntry(collectionName: String, docId: String, reason: String, onReversed: () -> Unit = {}) {
         val ws = workspace.value
         val biz = ws.business ?: return
-        val op = activeOperator.value ?: return
+        val op = effectiveOperator() ?: return
         val linkedExpPayments = if (collectionName == "expenses") {
             ws.expensePayments.filter { it.expenseId == docId }
         } else emptyList()
@@ -1493,8 +1576,8 @@ class BusinessViewModel(
     fun restoreEntry(collectionName: String, docId: String, reason: String, onRestored: () -> Unit = {}) {
         val ws = workspace.value
         val biz = ws.business ?: return
-        val op = activeOperator.value ?: return
-        if (!isCurrentOperatorOwner()) {
+        val op = effectiveOperator() ?: return
+        if (!isAuthenticatedOwner(biz)) {
             _statusBanner.value = "Only Owner/Admin can restore reversed records."
             return
         }
@@ -1522,7 +1605,7 @@ class BusinessViewModel(
     fun saveSeasonSnapshot(seasonId: String, seasonName: String, note: String) {
         val ws = workspace.value
         val biz = ws.business ?: return
-        val op = activeOperator.value ?: return
+        val op = effectiveOperator() ?: return
         val rep = seasonReport.value ?: return
         val nextVersion = (ws.seasonReports.filter { it.seasonId == seasonId }.maxOfOrNull { it.version } ?: 0L) + 1L
         runAction("Season closing snapshot v$nextVersion saved") {
@@ -1540,7 +1623,7 @@ class BusinessViewModel(
 
     fun closeSeason(season: SeasonRecord) {
         val biz = workspace.value.business ?: return
-        val op = activeOperator.value ?: return
+        val op = effectiveOperator() ?: return
         runAction("Season '${season.name}' closed & protected") {
             val devId = _deviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
             txRepo.closeSeason(biz, season, op, devId)

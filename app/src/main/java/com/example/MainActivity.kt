@@ -144,6 +144,7 @@ private fun AuthenticatedWorkspace(
     val supplierSummaries by viewModel.supplierSummaries.collectAsStateWithLifecycle()
     val retailerSummaries by viewModel.retailerSummaries.collectAsStateWithLifecycle()
     val rawStockSummary by viewModel.rawStockSummary.collectAsStateWithLifecycle()
+    val rawVariantStockList by viewModel.rawVariantStockList.collectAsStateWithLifecycle()
     val finishedStockList by viewModel.finishedStockList.collectAsStateWithLifecycle()
     val recentActivity by viewModel.recentActivity.collectAsStateWithLifecycle()
     val seasonReport by viewModel.seasonReport.collectAsStateWithLifecycle()
@@ -208,8 +209,8 @@ private fun AuthenticatedWorkspace(
     var lastSavedSaleIdForShare by remember { mutableStateOf<String?>(null) }
     val dashboardPanels by viewModel.dashboardPanels.collectAsStateWithLifecycle()
 
-    val canWrite = viewModel.canCurrentOperatorWrite()
-    val isOwner = viewModel.isCurrentOperatorOwner()
+    val isOwner = viewModel.isAuthenticatedOwner()
+    val canWrite = isOwner
     val pendingSheetsCount = remember(workspace.syncQueue) {
         workspace.syncQueue.count { SyncStatus.fromRaw(it.syncStatus) != SyncStatus.SYNCED }
     }
@@ -247,13 +248,13 @@ private fun AuthenticatedWorkspace(
                 onQuickAddSupplier = { name, phone, onCreated ->
                     viewModel.saveParty(true, null, name, phone, "", "", "", 0L, "", true, onCreated)
                 },
-                onSave = { sup, dt, bill, unit, basis, rate, bags, calc, paid, mode, notes ->
-                    viewModel.savePurchase(sup, dt, bill, unit, basis, rate, bags, calc, paid, mode, notes) {
+                onSave = { sup, dt, bill, unit, basis, rate, bags, calc, paid, mode, notes, rvId, rvName ->
+                    viewModel.savePurchase(sup, dt, bill, unit, basis, rate, bags, calc, paid, mode, notes, rvId, rvName) {
                         activeOverlay = ActiveOverlay.None
                     }
                 },
-                onUpdate = { orig, sup, dt, bill, unit, basis, rate, bags, calc, paid, mode, notes, reason ->
-                    viewModel.editPurchase(orig, sup, dt, bill, unit, basis, rate, bags, calc, paid, mode, notes, reason) {
+                onUpdate = { orig, sup, dt, bill, unit, basis, rate, bags, calc, paid, mode, notes, reason, rvId, rvName ->
+                    viewModel.editPurchase(orig, sup, dt, bill, unit, basis, rate, bags, calc, paid, mode, notes, reason, rvId, rvName) {
                         activeOverlay = ActiveOverlay.None
                     }
                 },
@@ -269,13 +270,13 @@ private fun AuthenticatedWorkspace(
                 availableRawGrams = rawStockSummary.availableGrams,
                 editingBatch = overlay.editingBatch,
                 isBusy = isBusy,
-                onSaveSmart = { dt, lotId, calc, varianceReason, notes, editedFromBatchId ->
-                    viewModel.saveSmartPacking(dt, lotId, calc, varianceReason, notes, editedFromBatchId) {
+                onSaveSmart = { dt, lotId, calc, varianceReason, notes, editedFromBatchId, rvId, rvName ->
+                    viewModel.saveSmartPacking(dt, lotId, calc, varianceReason, notes, editedFromBatchId, rvId, rvName) {
                         activeOverlay = ActiveOverlay.None
                     }
                 },
-                onUpdateBatch = { orig, dt, lotId, calc, varianceReason, notes, reason ->
-                    viewModel.editPackingBatch(orig, dt, lotId, calc, varianceReason, notes, reason) {
+                onUpdateBatch = { orig, dt, lotId, calc, varianceReason, notes, reason, rvId, rvName ->
+                    viewModel.editPackingBatch(orig, dt, lotId, calc, varianceReason, notes, reason, rvId, rvName) {
                         activeOverlay = ActiveOverlay.None
                     }
                 },
@@ -304,8 +305,8 @@ private fun AuthenticatedWorkspace(
                         lastSavedSaleIdForShare = saleId
                     }
                 },
-                onSaveRaw = { ret, dt, basis, rateInput, calc, mode, negOverride, notes ->
-                    viewModel.saveRawSale(ret, dt, basis, rateInput, calc, mode, negOverride, notes) { saleId ->
+                onSaveRaw = { ret, dt, basis, rateInput, calc, mode, negOverride, notes, rvId, rvName ->
+                    viewModel.saveRawSale(ret, dt, basis, rateInput, calc, mode, negOverride, notes, rvId, rvName) { saleId ->
                         activeOverlay = ActiveOverlay.None
                         lastSavedSaleIdForShare = saleId
                     }
@@ -315,8 +316,8 @@ private fun AuthenticatedWorkspace(
                         activeOverlay = ActiveOverlay.None
                     }
                 },
-                onUpdateRaw = { orig, ret, dt, basis, rateInput, calc, mode, negOverride, notes, reason ->
-                    viewModel.editRawSale(orig, ret, dt, basis, rateInput, calc, mode, negOverride, notes, reason) {
+                onUpdateRaw = { orig, ret, dt, basis, rateInput, calc, mode, negOverride, notes, reason, rvId, rvName ->
+                    viewModel.editRawSale(orig, ret, dt, basis, rateInput, calc, mode, negOverride, notes, reason, rvId, rvName) {
                         activeOverlay = ActiveOverlay.None
                     }
                 },
@@ -582,10 +583,14 @@ private fun AuthenticatedWorkspace(
                         MainTab.STOCK -> StockScreen(
                             strings = strings,
                             rawStock = rawStockSummary,
+                            rawVariantStock = rawVariantStockList,
                             finishedStock = finishedStockList,
                             products = workspace.products,
                             movements = workspace.movements,
                             canWrite = canWrite,
+                            onSaveRawVariant = { exId, name, unit, openGrams, openVal, notes, active ->
+                                viewModel.saveRawVariant(exId, name, unit, openGrams, openVal, notes, active)
+                            },
                             onSaveProduct = { exId, name, cat, grams, pkgType, pkgCost, sellRate, openPkts, openCost, rawCost, labourCost ->
                                 viewModel.saveProduct(
                                     existingId = exId,
@@ -601,8 +606,8 @@ private fun AuthenticatedWorkspace(
                                     defaultLabourCostPerPacketPaise = labourCost
                                 )
                             },
-                            onSaveAdjustment = { stockType, prod, gDelta, pDelta, cost, reason ->
-                                viewModel.saveStockAdjustment(stockType, prod, gDelta, pDelta, cost, reason) {}
+                            onSaveAdjustment = { stockType, prod, gDelta, pDelta, cost, reason, rvId, rvName ->
+                                viewModel.saveStockAdjustment(stockType, prod, gDelta, pDelta, cost, reason, rvId, rvName) {}
                             }
                         )
 

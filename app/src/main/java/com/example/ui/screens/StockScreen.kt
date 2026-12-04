@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import com.example.domain.FinishedProductStock
 import com.example.domain.Formatters
 import com.example.domain.RawStockSummary
+import com.example.domain.RawVariantStockSummary
 import com.example.i18n.AppStrings
 import com.example.model.*
 import com.example.ui.components.KhataCard
@@ -30,10 +31,20 @@ import com.example.ui.theme.TerracottaRed
 fun StockScreen(
     strings: AppStrings,
     rawStock: RawStockSummary,
+    rawVariantStock: List<RawVariantStockSummary> = emptyList(),
     finishedStock: List<FinishedProductStock>,
     products: List<ProductRecord>,
     movements: List<InventoryMovementRecord>,
     canWrite: Boolean,
+    onSaveRawVariant: (
+        existingId: String?,
+        name: String,
+        defaultUnit: WeightUnit,
+        openingStockGrams: Long,
+        openingStockValuePaise: Long,
+        notes: String,
+        active: Boolean
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
     onSaveProduct: (
         existingId: String?,
         name: String,
@@ -53,13 +64,17 @@ fun StockScreen(
         quantityGramsDelta: Long,
         packetsDelta: Long,
         costPaise: Long,
-        reason: String
+        reason: String,
+        rawVariantId: String,
+        rawVariantName: String
     ) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Stock, 1 = Products, 2 = History
     var editingProduct by remember { mutableStateOf<ProductRecord?>(null) }
     var showAddProduct by remember { mutableStateOf(false) }
+    var editingRawVariant by remember { mutableStateOf<RawMaterialVariantRecord?>(null) }
+    var showAddRawVariant by remember { mutableStateOf(false) }
     var showAdjustDialog by remember { mutableStateOf(false) }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -106,6 +121,67 @@ fun StockScreen(
                                 Text("Opening: ${Formatters.formatWeight(rawStock.openingGrams)}", style = MaterialTheme.typography.labelSmall)
                                 Text("Bought: ${Formatters.formatWeight(rawStock.purchasedGrams)}", style = MaterialTheme.typography.labelSmall)
                                 Text("Packed: ${Formatters.formatWeight(rawStock.consumedInPackingGrams)}", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+
+                    item {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Raw Material Variants", style = MaterialTheme.typography.titleMedium)
+                            if (canWrite) {
+                                TextButton(
+                                    onClick = { showAddRawVariant = true },
+                                    modifier = Modifier.testTag("stock_add_raw_variant_button")
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Add Variant")
+                                }
+                            }
+                        }
+                    }
+
+                    items(rawVariantStock, key = { it.variant.id }) { item ->
+                        KhataCard(Modifier.fillMaxWidth()) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(item.variant.name, style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "Unit: ${item.variant.defaultUnit} • Avg ${Formatters.formatRupees(item.summary.avgCostPerKgPaise)}/kg",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        "Bought: ${Formatters.formatWeight(item.summary.purchasedGrams)} • Packed: ${Formatters.formatWeight(item.summary.consumedInPackingGrams)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        Formatters.formatWeight(item.summary.availableGrams),
+                                        style = NumericBodyStyle,
+                                        color = if (item.summary.availableGrams < 0L) TerracottaRed else HarvestGreen
+                                    )
+                                    Text(
+                                        Formatters.formatRupees(item.summary.valuationPaise),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (canWrite && !item.variant.isDefault) {
+                                    IconButton(onClick = { editingRawVariant = item.variant }) {
+                                        Icon(Icons.Default.Edit, contentDescription = "Edit raw variant")
+                                    }
+                                }
                             }
                         }
                     }
@@ -257,16 +333,112 @@ fun StockScreen(
         )
     }
 
-    if (showAdjustDialog) {
-        StockAdjustmentDialog(
-            products = products.filter { it.active },
-            onDismiss = { showAdjustDialog = false },
-            onSave = { stockType, prod, gramsDelta, pktsDelta, costPaise, reason ->
-                showAdjustDialog = false
-                onSaveAdjustment(stockType, prod, gramsDelta, pktsDelta, costPaise, reason)
+    if (showAddRawVariant || editingRawVariant != null) {
+        RawVariantEditorDialog(
+            existing = editingRawVariant,
+            onDismiss = { showAddRawVariant = false; editingRawVariant = null },
+            onSave = { name, unit, openGrams, openValPaise, notes, active ->
+                val exId = editingRawVariant?.id
+                showAddRawVariant = false
+                editingRawVariant = null
+                onSaveRawVariant(exId, name, unit, openGrams, openValPaise, notes, active)
             }
         )
     }
+
+    if (showAdjustDialog) {
+        StockAdjustmentDialog(
+            products = products.filter { it.active },
+            rawVariants = rawVariantStock.map { it.variant }.filter { it.active },
+            onDismiss = { showAdjustDialog = false },
+            onSave = { stockType, prod, gramsDelta, pktsDelta, costPaise, reason, rawVarId, rawVarName ->
+                showAdjustDialog = false
+                onSaveAdjustment(stockType, prod, gramsDelta, pktsDelta, costPaise, reason, rawVarId, rawVarName)
+            }
+        )
+    }
+}
+
+@Composable
+private fun RawVariantEditorDialog(
+    existing: RawMaterialVariantRecord?,
+    onDismiss: () -> Unit,
+    onSave: (String, WeightUnit, Long, Long, String, Boolean) -> Unit
+) {
+    var name by remember { mutableStateOf(existing?.name ?: "") }
+    var unit by remember { mutableStateOf(WeightUnit.fromRaw(existing?.defaultUnit)) }
+    var openKgText by remember {
+        mutableStateOf(
+            existing?.openingStockGrams?.takeIf { it > 0L }?.let { (it / 1000.0).toString() } ?: ""
+        )
+    }
+    var openValText by remember {
+        mutableStateOf(
+            existing?.openingStockValuePaise?.takeIf { it > 0L }?.let { Formatters.paiseToInputString(it) } ?: ""
+        )
+    }
+    var notes by remember { mutableStateOf(existing?.notes ?: "") }
+    var active by remember { mutableStateOf(existing?.active ?: true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (existing == null) "Add Raw-Material Variant" else "Edit Raw Variant") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Variant Name * (e.g. Bold / G20)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("raw_variant_name_input")
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = unit == WeightUnit.KG, onClick = { unit = WeightUnit.KG }, label = { Text("KG") })
+                    FilterChip(selected = unit == WeightUnit.QUINTAL, onClick = { unit = WeightUnit.QUINTAL }, label = { Text("QUINTAL") })
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumericTextField(
+                        value = openKgText,
+                        onValueChange = { openKgText = it },
+                        label = "Opening Stock (kg)",
+                        modifier = Modifier.weight(1f)
+                    )
+                    NumericTextField(
+                        value = openValText,
+                        onValueChange = { openValText = it },
+                        label = "Opening Value",
+                        prefixText = "₹",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                OutlinedTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    label = { Text("Notes (grade/quality)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (existing != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = active, onCheckedChange = { active = it })
+                        Text("Active")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val openGrams = Formatters.parseWeightToGrams(openKgText, WeightUnit.KG) ?: 0L
+                    val openVal = Formatters.parseRupeesToPaise(openValText) ?: 0L
+                    onSave(name.trim(), unit, openGrams, openVal, notes.trim(), active)
+                },
+                enabled = name.isNotBlank(),
+                modifier = Modifier.testTag("raw_variant_save_button")
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }
 
 @Composable
@@ -334,15 +506,18 @@ private fun ProductEditorDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StockAdjustmentDialog(
     products: List<ProductRecord>,
+    rawVariants: List<RawMaterialVariantRecord> = emptyList(),
     onDismiss: () -> Unit,
-    onSave: (StockType, ProductRecord?, Long, Long, Long, String) -> Unit
+    onSave: (StockType, ProductRecord?, Long, Long, Long, String, String, String) -> Unit
 ) {
     var stockType by remember { mutableStateOf(StockType.RAW) }
     var isIncrease by remember { mutableStateOf(false) }
     var selectedProdId by remember { mutableStateOf(products.firstOrNull()?.id ?: "") }
+    var selectedRawVarId by remember { mutableStateOf(rawVariants.firstOrNull()?.id ?: RawMaterialVariantRecord.DEFAULT_VARIANT_ID) }
     var qtyText by remember { mutableStateOf("") }
     var reason by remember { mutableStateOf("") }
 
@@ -358,6 +533,17 @@ private fun StockAdjustmentDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = !isIncrease, onClick = { isIncrease = false }, label = { Text("Reduce (-)") })
                     FilterChip(selected = isIncrease, onClick = { isIncrease = true }, label = { Text("Increase (+)") })
+                }
+                if (stockType == StockType.RAW && rawVariants.size > 1) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        rawVariants.forEach { rv ->
+                            FilterChip(
+                                selected = selectedRawVarId == rv.id,
+                                onClick = { selectedRawVarId = rv.id },
+                                label = { Text(rv.name) }
+                            )
+                        }
+                    }
                 }
                 if (stockType == StockType.FINISHED && products.isNotEmpty()) {
                     FlowRowProducts(products = products, selectedId = selectedProdId, onSelect = { selectedProdId = it.id })
@@ -383,12 +569,14 @@ private fun StockAdjustmentDialog(
                     val sign = if (isIncrease) 1L else -1L
                     if (stockType == StockType.RAW) {
                         val g = Formatters.parseWeightToGrams(qtyText, WeightUnit.KG) ?: 0L
-                        onSave(StockType.RAW, null, g * sign, 0L, 0L, reason.trim())
+                        val rv = rawVariants.firstOrNull { it.id == selectedRawVarId }
+                        val rvId = if (rv == null || rv.isDefault) "" else rv.id
+                        onSave(StockType.RAW, null, g * sign, 0L, 0L, reason.trim(), rvId, rv?.name ?: "Raw Mungfali")
                     } else {
                         val prod = products.firstOrNull { it.id == selectedProdId }
                         val pkts = qtyText.toLongOrNull() ?: 0L
                         val g = pkts * (prod?.packetWeightGrams ?: 0L)
-                        onSave(StockType.FINISHED, prod, g * sign, pkts * sign, 0L, reason.trim())
+                        onSave(StockType.FINISHED, prod, g * sign, pkts * sign, 0L, reason.trim(), "", "")
                     }
                 },
                 enabled = qtyText.isNotBlank() && reason.isNotBlank()

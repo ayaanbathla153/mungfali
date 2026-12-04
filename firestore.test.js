@@ -123,15 +123,18 @@ describe("Mungfali Khata Firestore Security Rules", () => {
       ownerDb.collection("businesses").doc("biz_1").set(makeBusinessDoc("owner_1"))
     );
     await assertSucceeds(
-      ownerDb.collection("businesses").where("memberUids", "array-contains", "owner_1").get()
+      ownerDb.collection("businesses").where("ownerUid", "==", "owner_1").get()
     );
     await assertFails(outsiderDb.collection("businesses").doc("biz_1").get());
     await assertFails(
       outsiderDb.collection("businesses").doc("biz_1").update({ name: "Hacked", updatedAt: nowTs() })
     );
+    await assertFails(
+      ownerDb.collection("businesses").doc("biz_1").update({ ownerUid: "outsider_9", updatedAt: nowTs() })
+    );
   });
 
-  it("enforces append-only purchases, forbids deletion, and restricts reversals to Admin/Owner", async () => {
+  it("enforces append-only purchases, forbids deletion, and restricts access to ownerUid", async () => {
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       const db = ctx.firestore(DATABASE_ID);
       await db.collection("businesses").doc("biz_1").set(
@@ -143,17 +146,19 @@ describe("Mungfali Khata Firestore Security Rules", () => {
     const opDb = testEnv.authenticatedContext("op_2").firestore(DATABASE_ID);
     const outsiderDb = testEnv.authenticatedContext("outsider_9").firestore(DATABASE_ID);
 
-    // Operator can create a purchase and list purchases via memberUids filter
+    // Owner can create and list purchases
     await assertSucceeds(
-      opDb.collection("businesses").doc("biz_1").collection("purchases").doc("pur_1")
-        .set(makePurchaseDoc("biz_1", "op_2", ["owner_1", "op_2"]))
+      ownerDb.collection("businesses").doc("biz_1").collection("purchases").doc("pur_1")
+        .set(makePurchaseDoc("biz_1", "owner_1", ["owner_1"]))
     );
     await assertSucceeds(
-      opDb.collection("businesses").doc("biz_1").collection("purchases")
-        .where("memberUids", "array-contains", "op_2").get()
+      ownerDb.collection("businesses").doc("biz_1").collection("purchases").get()
     );
 
-    // Outsider cannot read or create
+    // Non-owner and outsider cannot read, create, or mutate
+    await assertFails(
+      opDb.collection("businesses").doc("biz_1").collection("purchases").doc("pur_1").get()
+    );
     await assertFails(
       outsiderDb.collection("businesses").doc("biz_1").collection("purchases").doc("pur_1").get()
     );
@@ -163,7 +168,7 @@ describe("Mungfali Khata Firestore Security Rules", () => {
       ownerDb.collection("businesses").doc("biz_1").collection("purchases").doc("pur_1").delete()
     );
 
-    // Non-admin operator CANNOT reverse a posted purchase
+    // Non-owner CANNOT reverse a posted purchase
     await assertFails(
       opDb.collection("businesses").doc("biz_1").collection("purchases").doc("pur_1").update({
         status: "REVERSED",
@@ -291,8 +296,8 @@ describe("Mungfali Khata Firestore Security Rules", () => {
     const opDb = testEnv.authenticatedContext("op_2").firestore(DATABASE_ID);
     const outsiderDb = testEnv.authenticatedContext("outsider_9").firestore(DATABASE_ID);
 
-    // 1. Operator creates an UNPAID expense and then records a partial ExpensePayment + updates paymentStatus
-    const expRef = opDb.collection("businesses").doc("biz_1").collection("expenses").doc("exp_1");
+    // 1. Owner creates an UNPAID expense and then records a partial ExpensePayment + updates paymentStatus
+    const expRef = ownerDb.collection("businesses").doc("biz_1").collection("expenses").doc("exp_1");
     await assertSucceeds(
       expRef.set({
         businessId: "biz_1",
@@ -311,18 +316,18 @@ describe("Mungfali Khata Firestore Security Rules", () => {
         includedInBatchCost: false,
         status: "POSTED",
         reversalReason: "",
-        createdByUid: "op_2",
-        createdByMemberId: "mem_op",
-        createdByMemberName: "Staff",
-        updatedByMemberId: "mem_op",
-        updatedByMemberName: "Staff",
-        deviceId: "dev_2",
+        createdByUid: "owner_1",
+        createdByMemberId: "mem_owner",
+        createdByMemberName: "Ramesh Ji",
+        updatedByMemberId: "mem_owner",
+        updatedByMemberName: "Ramesh Ji",
+        deviceId: "dev_1",
         createdAt: nowTs(),
         updatedAt: nowTs(),
       })
     );
 
-    const epRef = opDb.collection("businesses").doc("biz_1").collection("expensePayments").doc("ep_1");
+    const epRef = ownerDb.collection("businesses").doc("biz_1").collection("expensePayments").doc("ep_1");
     await assertSucceeds(
       epRef.set({
         businessId: "biz_1",
@@ -339,12 +344,12 @@ describe("Mungfali Khata Firestore Security Rules", () => {
         description: "Part 1",
         status: "POSTED",
         reversalReason: "",
-        createdByUid: "op_2",
-        createdByMemberId: "mem_op",
-        createdByMemberName: "Staff",
-        updatedByMemberId: "mem_op",
-        updatedByMemberName: "Staff",
-        deviceId: "dev_2",
+        createdByUid: "owner_1",
+        createdByMemberId: "mem_owner",
+        createdByMemberName: "Ramesh Ji",
+        updatedByMemberId: "mem_owner",
+        updatedByMemberName: "Ramesh Ji",
+        deviceId: "dev_1",
         createdAt: nowTs(),
         updatedAt: nowTs(),
       })
@@ -354,13 +359,13 @@ describe("Mungfali Khata Firestore Security Rules", () => {
       expRef.update({
         paymentStatus: "PARTIALLY_PAID",
         paidAmountPaise: 200000,
-        updatedByMemberId: "mem_op",
-        updatedByMemberName: "Staff",
+        updatedByMemberId: "mem_owner",
+        updatedByMemberName: "Ramesh Ji",
         updatedAt: nowTs(),
       })
     );
 
-    // Outsider cannot read expensePayments; nobody can delete; only admin can reverse
+    // Outsider cannot read expensePayments; nobody can delete; non-owner cannot reverse; owner can reverse
     await assertFails(
       outsiderDb.collection("businesses").doc("biz_1").collection("expensePayments").doc("ep_1").get()
     );
@@ -368,7 +373,7 @@ describe("Mungfali Khata Firestore Security Rules", () => {
       ownerDb.collection("businesses").doc("biz_1").collection("expensePayments").doc("ep_1").delete()
     );
     await assertFails(
-      epRef.update({
+      opDb.collection("businesses").doc("biz_1").collection("expensePayments").doc("ep_1").update({
         status: "REVERSED",
         reversalReason: "Mistake",
         updatedByMemberId: "mem_op",
@@ -388,7 +393,7 @@ describe("Mungfali Khata Firestore Security Rules", () => {
 
     // 2. Direct Raw Mungfali Sale (saleType: "RAW", empty items list, rawQuantityGrams > 0)
     await assertSucceeds(
-      opDb.collection("businesses").doc("biz_1").collection("sales").doc("sal_raw_1").set({
+      ownerDb.collection("businesses").doc("biz_1").collection("sales").doc("sal_raw_1").set({
         businessId: "biz_1",
         memberUids: ["owner_1", "op_2"],
         invoiceNumber: "INV-2026-0001",
@@ -416,12 +421,12 @@ describe("Mungfali Khata Firestore Security Rules", () => {
         notes: "Loose raw sale",
         status: "POSTED",
         reversalReason: "",
-        createdByUid: "op_2",
-        createdByMemberId: "mem_op",
-        createdByMemberName: "Staff",
-        updatedByMemberId: "mem_op",
-        updatedByMemberName: "Staff",
-        deviceId: "dev_2",
+        createdByUid: "owner_1",
+        createdByMemberId: "mem_owner",
+        createdByMemberName: "Ramesh Ji",
+        updatedByMemberId: "mem_owner",
+        updatedByMemberName: "Ramesh Ji",
+        deviceId: "dev_1",
         createdAt: nowTs(),
         updatedAt: nowTs(),
       })
@@ -429,7 +434,7 @@ describe("Mungfali Khata Firestore Security Rules", () => {
 
     // 3. Smart Multi-Variant Packing Batch
     await assertSucceeds(
-      opDb.collection("businesses").doc("biz_1").collection("packingBatches").doc("pck_multi_1").set({
+      ownerDb.collection("businesses").doc("biz_1").collection("packingBatches").doc("pck_multi_1").set({
         businessId: "biz_1",
         memberUids: ["owner_1", "op_2"],
         batchCode: "PK-2026-001",
@@ -474,12 +479,12 @@ describe("Mungfali Khata Firestore Security Rules", () => {
         notes: "",
         status: "POSTED",
         reversalReason: "",
-        createdByUid: "op_2",
-        createdByMemberId: "mem_op",
-        createdByMemberName: "Staff",
-        updatedByMemberId: "mem_op",
-        updatedByMemberName: "Staff",
-        deviceId: "dev_2",
+        createdByUid: "owner_1",
+        createdByMemberId: "mem_owner",
+        createdByMemberName: "Ramesh Ji",
+        updatedByMemberId: "mem_owner",
+        updatedByMemberName: "Ramesh Ji",
+        deviceId: "dev_1",
         createdAt: nowTs(),
         updatedAt: nowTs(),
       })
@@ -530,8 +535,8 @@ describe("Mungfali Khata Firestore Security Rules", () => {
       })
     );
 
-    // Authorized member (op_a) can save own dashboardPreferences
-    await assertSucceeds(
+    // Non-owner cannot save dashboardPreferences in single-owner mode
+    await assertFails(
       opADb.collection("businesses").doc("biz_a").collection("dashboardPreferences").doc("op_a").set({
         businessId: "biz_a",
         uid: "op_a",
@@ -604,6 +609,26 @@ describe("Mungfali Khata Firestore Security Rules", () => {
         openingPackets: 0,
         openingCostPerPacketPaise: 0,
         active: true,
+      })
+    );
+
+    // Raw-material variant create & update
+    await assertSucceeds(
+      bizRef.collection("rawVariants").doc("raw_bold").set({
+        ...baseAudit,
+        name: "Bold / G20",
+        defaultUnit: "KG",
+        openingStockGrams: 0,
+        openingStockValuePaise: 0,
+        notes: "Grade A",
+        active: true,
+        isDefault: false,
+      })
+    );
+    await assertSucceeds(
+      bizRef.collection("rawVariants").doc("raw_bold").update({
+        name: "Bold G20 Premium",
+        updatedAt: nowTs(),
       })
     );
 

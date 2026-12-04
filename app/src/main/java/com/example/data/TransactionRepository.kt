@@ -115,8 +115,7 @@ class TransactionRepository(
     ): Result<CorrectionExecutionResult> {
         val path = "businesses/${business.id}/${plan.type.collection}/${plan.transactionId}"
         return try {
-            val uid = businessRepo.requireUserId()
-            require(MemberRole.fromRaw(operator.role) == MemberRole.OWNER) { "Only Owner/Admin can correct posted records." }
+            val uid = businessRepo.requireBusinessOwner(business)
             CorrectionPlanner.validate(plan)
             val businessRef = db.collection("businesses").document(business.id)
             val targetRef = businessRef.collection(plan.type.collection).document(plan.transactionId)
@@ -329,7 +328,9 @@ class TransactionRepository(
         notes: String,
         reason: String,
         operator: MemberProfile,
-        deviceId: String
+        deviceId: String,
+        rawVariantId: String = original.rawVariantId,
+        rawVariantName: String = original.rawVariantName
     ): Result<CorrectionExecutionResult> {
         val plan = com.example.domain.TransactionCorrectionAdapters.buildPurchaseCorrection(
             original = original,
@@ -344,7 +345,9 @@ class TransactionRepository(
             paidNowPaise = paidNowPaise,
             paymentMode = paymentMode,
             notes = notes,
-            reason = reason
+            reason = reason,
+            rawVariantId = rawVariantId,
+            rawVariantName = rawVariantName
         )
         return executeCorrection(business, plan, operator, deviceId)
     }
@@ -393,7 +396,9 @@ class TransactionRepository(
         notes: String,
         reason: String,
         operator: MemberProfile,
-        deviceId: String
+        deviceId: String,
+        rawVariantId: String = original.rawVariantId,
+        rawVariantName: String = original.rawVariantName
     ): Result<CorrectionExecutionResult> {
         val plan = com.example.domain.TransactionCorrectionAdapters.buildRawSaleCorrection(
             original = original,
@@ -406,7 +411,9 @@ class TransactionRepository(
             paymentMode = paymentMode,
             negativeStockOverride = negativeStockOverride,
             notes = notes,
-            reason = reason
+            reason = reason,
+            rawVariantId = rawVariantId,
+            rawVariantName = rawVariantName
         )
         return executeCorrection(business, plan, operator, deviceId)
     }
@@ -602,7 +609,9 @@ class TransactionRepository(
         existingLinkedMovements: List<InventoryMovementRecord>,
         reason: String,
         operator: MemberProfile,
-        deviceId: String
+        deviceId: String,
+        rawVariantId: String = original.rawVariantId,
+        rawVariantName: String = original.rawVariantName
     ): Result<CorrectionExecutionResult> {
         val plan = com.example.domain.TransactionCorrectionAdapters.buildPackingCorrection(
             original = original,
@@ -612,7 +621,9 @@ class TransactionRepository(
             varianceReason = varianceReason,
             notes = notes,
             existingLinkedMovements = existingLinkedMovements,
-            reason = reason
+            reason = reason,
+            rawVariantId = rawVariantId,
+            rawVariantName = rawVariantName
         )
         return executeCorrection(business, plan, operator, deviceId)
     }
@@ -631,12 +642,14 @@ class TransactionRepository(
         paymentMode: PaymentMode,
         notes: String,
         operator: MemberProfile,
-        deviceId: String
+        deviceId: String,
+        rawVariantId: String = "",
+        rawVariantName: String = ""
     ): Result<String> {
         val purchaseId = Formatters.generateId("pur")
         val path = "businesses/${business.id}/purchases/$purchaseId"
         return try {
-            val uid = businessRepo.requireUserId()
+            val uid = businessRepo.requireBusinessOwner(business)
             require(calc.acceptedGrams > 0L) { "Accepted quantity must be greater than zero." }
             require(calc.ratePerKgPaise >= 0L) { "Rate cannot be negative." }
 
@@ -647,6 +660,8 @@ class TransactionRepository(
             data["billNumber"] = billNumber.trim().take(64)
             data["supplierId"] = supplier.id
             data["supplierName"] = supplier.name
+            data["rawVariantId"] = rawVariantId.take(128)
+            data["rawVariantName"] = rawVariantName.take(120)
             data["dateMillis"] = dateMillis
             data["grossGrams"] = calc.grossGrams
             data["deductionGrams"] = calc.deductionGrams
@@ -676,8 +691,8 @@ class TransactionRepository(
             mov["dateMillis"] = dateMillis
             mov["stockType"] = StockType.RAW.name
             mov["movementType"] = MovementType.PURCHASE_RECEIVED.name
-            mov["productId"] = ""
-            mov["productName"] = "Raw Mungfali"
+            mov["productId"] = rawVariantId.take(128)
+            mov["productName"] = rawVariantName.ifBlank { "Raw Mungfali" }.take(120)
             mov["quantityGramsDelta"] = calc.acceptedGrams
             mov["packetsDelta"] = 0L
             mov["costPaise"] = calc.landedCostPaise
@@ -775,19 +790,18 @@ class TransactionRepository(
         notes: String,
         editedFromBatchId: String = "",
         operator: MemberProfile,
-        deviceId: String
+        deviceId: String,
+        rawVariantId: String = "",
+        rawVariantName: String = ""
     ): Result<String> {
         val batchId = Formatters.generateId("pck")
         val path = "businesses/${business.id}/packingBatches/$batchId"
         return try {
-            val uid = businessRepo.requireUserId()
+            val uid = businessRepo.requireBusinessOwner(business)
             val goodPackets = calc.variants.sumOf { it.packetsProduced }
             require(calc.rawConsumedGrams > 0L) { "Net raw consumed quantity must be > 0." }
             require(goodPackets > 0L) { "At least one good packet must be produced." }
             require(calc.variants.isNotEmpty()) { "Add at least one output product variant." }
-            if (editedFromBatchId.isNotBlank()) {
-                require(MemberRole.fromRaw(operator.role) == MemberRole.OWNER) { "Only Owner/Admin can edit posted packing batches." }
-            }
 
             val bizRef = db.collection("businesses").document(business.id)
             val wb = db.batch()
@@ -834,6 +848,8 @@ class TransactionRepository(
             data["batchCode"] = batchCode.trim().take(64)
             data["dateMillis"] = dateMillis
             data["rawLotPurchaseId"] = rawLotPurchaseId.take(128)
+            data["rawVariantId"] = rawVariantId.take(128)
+            data["rawVariantName"] = rawVariantName.take(120)
             data["rawConsumedGrams"] = calc.rawConsumedGrams
             data["productId"] = primaryProductId
             data["productName"] = primaryProductName.take(120)
@@ -870,8 +886,8 @@ class TransactionRepository(
             rawMov["dateMillis"] = dateMillis
             rawMov["stockType"] = StockType.RAW.name
             rawMov["movementType"] = MovementType.PACKING_CONSUMPTION.name
-            rawMov["productId"] = ""
-            rawMov["productName"] = "Raw Mungfali"
+            rawMov["productId"] = rawVariantId.take(128)
+            rawMov["productName"] = rawVariantName.ifBlank { "Raw Mungfali" }.take(120)
             rawMov["quantityGramsDelta"] = -calc.rawConsumedGrams
             rawMov["packetsDelta"] = 0L
             rawMov["costPaise"] = -calc.rawMaterialCostPaise
@@ -989,7 +1005,7 @@ class TransactionRepository(
         val saleId = Formatters.generateId("sal")
         val path = "businesses/${business.id}/sales/$saleId"
         return try {
-            val uid = businessRepo.requireUserId()
+            val uid = businessRepo.requireBusinessOwner(business)
             require(pricedItemsWithCogs.isNotEmpty()) { "Add at least one product to save a packed sale." }
             require(calc.totalPackets > 0L) { "Total packets must be > 0." }
 
@@ -1115,12 +1131,14 @@ class TransactionRepository(
         negativeStockOverride: Boolean,
         notes: String,
         operator: MemberProfile,
-        deviceId: String
+        deviceId: String,
+        rawVariantId: String = "",
+        rawVariantName: String = ""
     ): Result<String> {
         val saleId = Formatters.generateId("rsal")
         val path = "businesses/${business.id}/sales/$saleId"
         return try {
-            val uid = businessRepo.requireUserId()
+            val uid = businessRepo.requireBusinessOwner(business)
             require(calc.rawQuantityGrams > 0L) { "Raw sale quantity must be > 0." }
 
             val bizRef = db.collection("businesses").document(business.id)
@@ -1134,6 +1152,8 @@ class TransactionRepository(
             data["dateMillis"] = dateMillis
             data["items"] = emptyList<Map<String, Any>>()
             data["rawQuantityGrams"] = calc.rawQuantityGrams
+            data["rawVariantId"] = rawVariantId.take(128)
+            data["rawVariantName"] = rawVariantName.take(120)
             data["rawRateBasis"] = rawRateBasis.name
             data["rawRateInputPaise"] = maxOf(0L, rawRateInputPaise)
             data["rawRatePerKgPaise"] = calc.rawRatePerKgPaise
@@ -1161,8 +1181,8 @@ class TransactionRepository(
             mov["dateMillis"] = dateMillis
             mov["stockType"] = StockType.RAW.name
             mov["movementType"] = MovementType.RAW_SALE_DISPATCHED.name
-            mov["productId"] = ""
-            mov["productName"] = "Raw Mungfali"
+            mov["productId"] = rawVariantId.take(128)
+            mov["productName"] = rawVariantName.ifBlank { "Raw Mungfali" }.take(120)
             mov["quantityGramsDelta"] = -calc.rawQuantityGrams
             mov["packetsDelta"] = 0L
             mov["costPaise"] = -maxOf(0L, rawCogsPaise)
@@ -1231,7 +1251,7 @@ class TransactionRepository(
         val payId = Formatters.generateId("pay")
         val path = "businesses/${business.id}/payments/$payId"
         return try {
-            val uid = businessRepo.requireUserId()
+            val uid = businessRepo.requireBusinessOwner(business)
             require(amountPaise > 0L) { "Payment amount must be greater than zero." }
             val safeAllocated = allocatedAmountPaise.coerceIn(0L, amountPaise)
 
@@ -1304,7 +1324,7 @@ class TransactionRepository(
         val expId = Formatters.generateId("exp")
         val path = "businesses/${business.id}/expenses/$expId"
         return try {
-            val uid = businessRepo.requireUserId()
+            val uid = businessRepo.requireBusinessOwner(business)
             require(amountPaise > 0L) { "Expense amount must be greater than zero." }
             require(category.trim().isNotEmpty()) { "Expense category is required." }
             val safePaidNow = paidNowPaise.coerceIn(0L, amountPaise)
@@ -1398,7 +1418,7 @@ class TransactionRepository(
         val epayId = Formatters.generateId("epay")
         val path = "businesses/${business.id}/expensePayments/$epayId"
         return try {
-            val uid = businessRepo.requireUserId()
+            val uid = businessRepo.requireBusinessOwner(business)
             require(amountPaise > 0L) { "Payment amount must be greater than zero." }
             val remaining = maxOf(0L, expense.amountPaise - existingPaidPaise)
             require(amountPaise <= remaining) { "Payment exceeds outstanding expense balance (${Formatters.formatRupees(remaining)})." }
@@ -1475,7 +1495,7 @@ class TransactionRepository(
     ): Result<Unit> {
         val path = "businesses/${business.id}/expenses/${expense.id}"
         return try {
-            val uid = businessRepo.requireUserId()
+            val uid = businessRepo.requireBusinessOwner(business)
             val bizRef = db.collection("businesses").document(business.id)
             val wb = db.batch()
             if (markAsPaid) {
@@ -1558,7 +1578,7 @@ class TransactionRepository(
         val retId = Formatters.generateId("rtn")
         val path = "businesses/${business.id}/returns/$retId"
         return try {
-            val uid = businessRepo.requireUserId()
+            val uid = businessRepo.requireBusinessOwner(business)
             require(amountPaise > 0L) { "Return amount must be > 0." }
             require(reason.trim().isNotEmpty()) { "Reason is mandatory for returns." }
 
@@ -1646,12 +1666,14 @@ class TransactionRepository(
         costPaise: Long,
         reason: String,
         operator: MemberProfile,
-        deviceId: String
+        deviceId: String,
+        rawVariantId: String = "",
+        rawVariantName: String = ""
     ): Result<String> {
         val movId = Formatters.generateId("adj")
         val path = "businesses/${business.id}/inventoryMovements/$movId"
         return try {
-            val uid = businessRepo.requireUserId()
+            val uid = businessRepo.requireBusinessOwner(business)
             require(reason.trim().length >= 3) { "A clear reason is mandatory for stock adjustments." }
             require(quantityGramsDelta != 0L || packetsDelta != 0L) { "Adjustment quantity cannot be zero." }
 
@@ -1661,8 +1683,8 @@ class TransactionRepository(
             mov["dateMillis"] = dateMillis
             mov["stockType"] = stockType.name
             mov["movementType"] = MovementType.STOCK_ADJUSTMENT.name
-            mov["productId"] = product?.id.orEmpty()
-            mov["productName"] = product?.name ?: "Raw Mungfali"
+            mov["productId"] = if (stockType == StockType.RAW) rawVariantId.take(128) else product?.id.orEmpty()
+            mov["productName"] = if (stockType == StockType.RAW) rawVariantName.ifBlank { "Raw Mungfali" }.take(120) else (product?.name ?: "Raw Mungfali")
             mov["quantityGramsDelta"] = quantityGramsDelta
             mov["packetsDelta"] = packetsDelta
             mov["costPaise"] = costPaise
@@ -1703,7 +1725,7 @@ class TransactionRepository(
         val cfId = Formatters.generateId("cf")
         val path = "businesses/${business.id}/cashFlows/$cfId"
         return try {
-            val uid = businessRepo.requireUserId()
+            val uid = businessRepo.requireBusinessOwner(business)
             require(amountPaise > 0L) { "Amount must be greater than zero." }
             val safeAccount = if (account == "BANK") "BANK" else "CASH"
             val bizRef = db.collection("businesses").document(business.id)
@@ -1753,8 +1775,7 @@ class TransactionRepository(
     ): Result<Unit> {
         val path = "businesses/${business.id}/$collectionName/$docId"
         return try {
-            val uid = businessRepo.requireUserId()
-            require(MemberRole.fromRaw(operator.role) == MemberRole.OWNER) { "Only Owner/Admin can reverse posted records." }
+            val uid = businessRepo.requireBusinessOwner(business)
             require(reason.trim().length >= 3) { "Provide a clear reversal reason." }
 
             val cleanReason = reason.trim().take(300)
@@ -1901,8 +1922,7 @@ class TransactionRepository(
     ): Result<Unit> {
         val path = "businesses/${business.id}/$collectionName/$docId"
         return try {
-            val uid = businessRepo.requireUserId()
-            require(MemberRole.fromRaw(operator.role) == MemberRole.OWNER) { "Only Owner/Admin can restore reversed records." }
+            val uid = businessRepo.requireBusinessOwner(business)
             require(reason.trim().length >= 3) { "Provide a clear restore reason." }
             val cleanReason = reason.trim().take(300)
             require(collectionName in setOf("purchases", "sales", "packingBatches", "payments", "expenses", "expensePayments", "returns", "cashFlows", "inventoryMovements")) {
@@ -2069,7 +2089,7 @@ class TransactionRepository(
         val repId = Formatters.generateId("rep")
         val path = "businesses/${business.id}/seasonReports/$repId"
         return try {
-            val uid = businessRepo.requireUserId()
+            val uid = businessRepo.requireBusinessOwner(business)
             val bizRef = db.collection("businesses").document(business.id)
             val wb = db.batch()
             val data = auditBaseMap(business, uid, operator, deviceId)
@@ -2155,7 +2175,7 @@ class TransactionRepository(
     ): Result<Unit> {
         val path = "businesses/${business.id}/seasons/${season.id}"
         return try {
-            val uid = businessRepo.requireUserId()
+            val uid = businessRepo.requireBusinessOwner(business)
             val bizRef = db.collection("businesses").document(business.id)
             val wb = db.batch()
             wb.update(

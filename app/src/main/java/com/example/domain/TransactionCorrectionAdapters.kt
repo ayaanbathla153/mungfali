@@ -22,7 +22,9 @@ object TransactionCorrectionAdapters {
         paymentMode: PaymentMode,
         notes: String,
         reason: String,
-        correctionId: String = Formatters.generateId("cor")
+        correctionId: String = Formatters.generateId("cor"),
+        rawVariantId: String = original.rawVariantId,
+        rawVariantName: String = original.rawVariantName
     ): TransactionCorrectionPlan {
         require(calc.acceptedGrams > 0L) { "Accepted quantity must be greater than zero." }
         require(calc.ratePerKgPaise >= 0L) { "Rate cannot be negative." }
@@ -33,6 +35,8 @@ object TransactionCorrectionAdapters {
             "billNumber" to cleanBill,
             "supplierId" to supplier.id,
             "supplierName" to supplier.name,
+            "rawVariantId" to rawVariantId.take(128),
+            "rawVariantName" to rawVariantName.take(120),
             "dateMillis" to dateMillis,
             "grossGrams" to calc.grossGrams,
             "deductionGrams" to calc.deductionGrams,
@@ -61,8 +65,8 @@ object TransactionCorrectionAdapters {
                 "dateMillis" to dateMillis,
                 "stockType" to StockType.RAW.name,
                 "movementType" to MovementType.PURCHASE_RECEIVED.name,
-                "productId" to "",
-                "productName" to "Raw Mungfali",
+                "productId" to rawVariantId.take(128),
+                "productName" to rawVariantName.ifBlank { "Raw Mungfali" }.take(120),
                 "quantityGramsDelta" to calc.acceptedGrams,
                 "packetsDelta" to 0L,
                 "costPaise" to calc.landedCostPaise,
@@ -121,7 +125,9 @@ object TransactionCorrectionAdapters {
         notes: String,
         existingLinkedMovements: List<InventoryMovementRecord>,
         reason: String,
-        correctionId: String = Formatters.generateId("cor")
+        correctionId: String = Formatters.generateId("cor"),
+        rawVariantId: String = original.rawVariantId,
+        rawVariantName: String = original.rawVariantName
     ): TransactionCorrectionPlan {
         require(SaleType.fromRaw(original.saleType) == SaleType.PACKED) { "Only packed sales can use the packed sale correction adapter." }
         require(pricedItemsWithCogs.isNotEmpty()) { "Add at least one product to save a packed sale." }
@@ -215,7 +221,9 @@ object TransactionCorrectionAdapters {
         negativeStockOverride: Boolean,
         notes: String,
         reason: String,
-        correctionId: String = Formatters.generateId("cor")
+        correctionId: String = Formatters.generateId("cor"),
+        rawVariantId: String = original.rawVariantId,
+        rawVariantName: String = original.rawVariantName
     ): TransactionCorrectionPlan {
         require(SaleType.fromRaw(original.saleType) == SaleType.RAW) { "Only raw sales can use the raw sale correction adapter." }
         require(calc.rawQuantityGrams > 0L) { "Raw sale quantity must be > 0." }
@@ -226,6 +234,8 @@ object TransactionCorrectionAdapters {
             "retailerName" to retailer.name,
             "dateMillis" to dateMillis,
             "rawQuantityGrams" to calc.rawQuantityGrams,
+            "rawVariantId" to rawVariantId.take(128),
+            "rawVariantName" to rawVariantName.take(120),
             "rawRateBasis" to rawRateBasis.name,
             "rawRateInputPaise" to maxOf(0L, rawRateInputPaise),
             "rawRatePerKgPaise" to calc.rawRatePerKgPaise,
@@ -251,8 +261,8 @@ object TransactionCorrectionAdapters {
                 "dateMillis" to dateMillis,
                 "stockType" to StockType.RAW.name,
                 "movementType" to MovementType.RAW_SALE_DISPATCHED.name,
-                "productId" to "",
-                "productName" to "Raw Mungfali",
+                "productId" to rawVariantId.take(128),
+                "productName" to rawVariantName.ifBlank { "Raw Mungfali" }.take(120),
                 "quantityGramsDelta" to -calc.rawQuantityGrams,
                 "packetsDelta" to 0L,
                 "costPaise" to -safeCogs,
@@ -678,7 +688,9 @@ object TransactionCorrectionAdapters {
         notes: String,
         existingLinkedMovements: List<InventoryMovementRecord>,
         reason: String,
-        correctionId: String = Formatters.generateId("cor")
+        correctionId: String = Formatters.generateId("cor"),
+        rawVariantId: String = original.rawVariantId,
+        rawVariantName: String = original.rawVariantName
     ): TransactionCorrectionPlan {
         val goodPackets = calc.variants.sumOf { it.packetsProduced }
         require(calc.rawConsumedGrams > 0L) { "Net raw consumed quantity must be > 0." }
@@ -712,6 +724,8 @@ object TransactionCorrectionAdapters {
         val replacement = mapOf<String, Any>(
             "dateMillis" to dateMillis,
             "rawLotPurchaseId" to rawLotPurchaseId.take(128),
+            "rawVariantId" to rawVariantId.take(128),
+            "rawVariantName" to rawVariantName.take(120),
             "rawConsumedGrams" to calc.rawConsumedGrams,
             "productId" to primaryProductId,
             "productName" to primaryProductName,
@@ -751,8 +765,8 @@ object TransactionCorrectionAdapters {
                 "dateMillis" to dateMillis,
                 "stockType" to StockType.RAW.name,
                 "movementType" to MovementType.PACKING_CONSUMPTION.name,
-                "productId" to "",
-                "productName" to "Raw Mungfali",
+                "productId" to rawVariantId.take(128),
+                "productName" to rawVariantName.ifBlank { "Raw Mungfali" }.take(120),
                 "quantityGramsDelta" to -calc.rawConsumedGrams,
                 "packetsDelta" to 0L,
                 "costPaise" to -calc.rawMaterialCostPaise,

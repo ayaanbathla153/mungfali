@@ -41,20 +41,38 @@ internal object InventoryCostingEngine {
         sales: List<SaleRecord>,
         returns: List<ReturnRecord>,
         movements: List<InventoryMovementRecord>,
-        upToMillis: Long = Long.MAX_VALUE
+        upToMillis: Long = Long.MAX_VALUE,
+        rawVariantId: String? = null,
+        rawVariant: RawMaterialVariantRecord? = null
     ): MutableList<RawLotLayer> {
         val method = CostingMethod.fromRaw(business.costingMethod)
+        val targetVariantId = rawVariantId?.let { RawMaterialVariantRecord.normalizeId(it) }
         val layers = mutableListOf<RawLotLayer>()
-        if (business.openingRawStockGrams > 0L) {
-            val unitCost = BigDecimal(business.openingRawStockValuePaise)
-                .divide(BigDecimal(business.openingRawStockGrams), 6, RoundingMode.HALF_UP)
-            layers.add(RawLotLayer("OPENING_RAW", 0L, business.openingRawStockGrams, unitCost))
+        val (openGrams, openValuePaise) = when {
+            targetVariantId == null || targetVariantId == RawMaterialVariantRecord.DEFAULT_VARIANT_ID -> {
+                if (rawVariant != null && rawVariant.openingStockGrams > 0L) {
+                    rawVariant.openingStockGrams to rawVariant.openingStockValuePaise
+                } else {
+                    business.openingRawStockGrams to business.openingRawStockValuePaise
+                }
+            }
+            else -> (rawVariant?.openingStockGrams ?: 0L) to (rawVariant?.openingStockValuePaise ?: 0L)
+        }
+        if (openGrams > 0L) {
+            val unitCost = BigDecimal(openValuePaise)
+                .divide(BigDecimal(openGrams), 6, RoundingMode.HALF_UP)
+            layers.add(RawLotLayer("OPENING_RAW", 0L, openGrams, unitCost))
         }
 
         val events = mutableListOf<RawEvent>()
 
         purchases
-            .filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && it.acceptedGrams > 0L && it.dateMillis <= upToMillis }
+            .filter {
+                EntryStatus.fromRaw(it.status) == EntryStatus.POSTED &&
+                    it.acceptedGrams > 0L &&
+                    it.dateMillis <= upToMillis &&
+                    (targetVariantId == null || RawMaterialVariantRecord.normalizeId(it.rawVariantId) == targetVariantId)
+            }
             .forEach { p ->
                 events.add(RawEvent.Inflow(p.dateMillis, p.id, p.acceptedGrams, p.landedCostPaise))
             }
@@ -64,7 +82,8 @@ internal object InventoryCostingEngine {
                 EntryStatus.fromRaw(it.status) == EntryStatus.POSTED &&
                     StockType.fromRaw(it.stockType) == StockType.RAW &&
                     MovementType.fromRaw(it.movementType) == MovementType.STOCK_ADJUSTMENT &&
-                    it.dateMillis <= upToMillis
+                    it.dateMillis <= upToMillis &&
+                    (targetVariantId == null || RawMaterialVariantRecord.normalizeId(it.productId) == targetVariantId)
             }
             .forEach { adj ->
                 if (adj.quantityGramsDelta > 0L) {
@@ -76,7 +95,11 @@ internal object InventoryCostingEngine {
 
         val rawSalesById = sales.associateBy { it.id }
         returns
-            .filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && it.dateMillis <= upToMillis }
+            .filter {
+                EntryStatus.fromRaw(it.status) == EntryStatus.POSTED &&
+                    it.dateMillis <= upToMillis &&
+                    (targetVariantId == null || RawMaterialVariantRecord.normalizeId(it.rawVariantId) == targetVariantId)
+            }
             .forEach { ret ->
                 when (ReturnType.fromRaw(ret.returnType)) {
                     ReturnType.PURCHASE_RETURN -> if (ret.quantityGrams > 0L) {
@@ -90,7 +113,12 @@ internal object InventoryCostingEngine {
             }
 
         packingBatches
-            .filter { EntryStatus.fromRaw(it.status) == EntryStatus.POSTED && it.rawConsumedGrams > 0L && it.dateMillis <= upToMillis }
+            .filter {
+                EntryStatus.fromRaw(it.status) == EntryStatus.POSTED &&
+                    it.rawConsumedGrams > 0L &&
+                    it.dateMillis <= upToMillis &&
+                    (targetVariantId == null || RawMaterialVariantRecord.normalizeId(it.rawVariantId) == targetVariantId)
+            }
             .forEach { b ->
                 events.add(RawEvent.Outflow(b.dateMillis, b.rawConsumedGrams, b.rawLotPurchaseId.ifBlank { null }))
             }
@@ -100,7 +128,8 @@ internal object InventoryCostingEngine {
                 EntryStatus.fromRaw(it.status) == EntryStatus.POSTED &&
                     SaleType.fromRaw(it.saleType) == SaleType.RAW &&
                     it.rawQuantityGrams > 0L &&
-                    it.dateMillis <= upToMillis
+                    it.dateMillis <= upToMillis &&
+                    (targetVariantId == null || RawMaterialVariantRecord.normalizeId(it.rawVariantId) == targetVariantId)
             }
             .forEach { s ->
                 events.add(RawEvent.Outflow(s.dateMillis, s.rawQuantityGrams, null))
